@@ -1,44 +1,49 @@
 # Minecraft Structure Studio
 
-Local-first Minecraft structure inspection, with world extraction and conversion planned.
+Open a supported Minecraft Bedrock world on your device, find a build on a top-down map, and save a rectangular selection as a **.mcstructure**. No account, server upload, or Oracle service is required. Use the same app to preview a structure or convert supported structure files.
 
-## Current status — Phase 1 foundation
+## Explore and extract
 
-- Next.js 15 / React 19 / TypeScript app with responsive interface
-- Bedrock little-endian NBT `.mcstructure` parser
-- Block palette and two-layer block index decoding
-- Interactive Three.js orbit camera, zoom, pan, vertical slicing
-- Instanced cube rendering and basic color-coded materials
-- Structure dimension and block counts
-- Local file reading with a 128 MiB input limit and 16 million-position limit
-- Basic tests for Bedrock coordinate indexing and bounds
+1. Choose **World Explorer** → **Open .mcworld / ZIP**. A Bedrock world folder containing its `db` directory works on browsers that support directory selection. On Android, the archive picker is the fallback when the browser does not expose directory import.
+2. Choose the dimension if the file contains more than one. Zoom, pan, or fit the map. In **Select area**, tap two opposing corners, or enter X/Z coordinates directly.
+3. Set the Y bottom and top. Coordinates are inclusive. **Preview selection in 3D** opens the selected blocks; use the vertical slice to inspect individual levels.
+4. **Download .mcstructure**. The app reopens the produced file and checks its dimensions before offering the download. The live Minecraft import into a structure block still depends on the game version and platform.
 
-**Important limitations:** This is not a finished Minecraft renderer. Non-cubic blocks are displayed as cubes, texture atlases are not yet implemented, and block entities are not retained. No world extraction, export, or cross-format conversion is implemented yet. These functions are intentionally not presented as working.
+The map shows saved terrain, not generated chunks absent from the world export. It uses highest saved non-air blocks, simplified colors, north-up negative Z, and does not load Minecraft textures. Missing positions in an extraction remain unset, so they do not clear the destination. The extraction preserves saved block states and the second block layer, plus readable block entities within the selection (for example, container inventories). It does **not** extract mobs, players, scheduled ticks, or biome data from world databases. Open a stable export after leaving the game; do not try to read an in-use database.
 
-## Run locally
+## Viewer and converter
 
-```bash
+| Format | Import | Export | Scope |
+| --- | --- | --- | --- |
+| Bedrock `.mcstructure` | Yes | Yes | Formats 1 and 2, little-endian NBT (including v2 zlib structure payloads); optional whole-file gzip on import. Original structures are downloaded as native NBT without rebuilding their entity or palette tags. |
+| Structure Studio portable `.json` | Yes | Yes | A JSON envelope around original/native Bedrock NBT. This is a lossless archive, not a game format. |
+| Java Edition structure `.nbt` | Basic | Basic | Single-palette templates containing a conservative set of shared blocks. Writes gzip Java 1.20.1 template NBT. Unsupported states, alternate palettes and entity data are rejected rather than silently dropped. No Java-world support. |
+
+Open **Structure Viewer** for dimensions, orbit/pan/zoom and layer slicing. Open **Format Converter** to select an output. The 3D preview uses approximate block geometry and colors; it does not reproduce stairs, fluids, entities or custom resource packs with in-game fidelity. WebGL is required for 3D only.
+
+## Data and limits
+
+- Reads the active LevelDB manifest, active SSTables, and applicable write journals. Resolves values by sequence and honors deletes. Supports ordinary entries, Snappy, zlib, and Bedrock raw deflate.
+- Modern disk-paletted Bedrock subchunks v1, v8 and v9; no legacy numeric terrain decoding. Malformed or unsupported subchunks are reported and left out of partial maps.
+- Archive cap 96 MiB (no ZIP64, multi-part archives or encryption). Database cap 160 MiB, 64 MiB per file and 20,000 terrain subchunks. Template import cap 32 MiB and 524,288 positions. Extraction cap 64 × 256 × 64 with 524,288 positions at most. This is a bounded creator tool, not a full-world editor.
+- No world data is uploaded or modified. User downloads are generated in the browser. ZIP, SST and WAL checksums are validated.
+
+## Run and verify
+
+Use Node.js 22.
+
+```sh
 npm install
-npm run dev
-npm run typecheck
 npm test
+npm run typecheck
 npm run build
+npm run dev
 ```
 
-Open http://localhost:3000 and import a genuine Bedrock `.mcstructure` file.
+Visit http://localhost:3000. The tests construct synthetic Bedrock databases and cover ZIP/folder import, signed chunk positions, active table selection, latest write/delete ordering, typed NBT retention, and Java/Bedrock export round trips. For independent real-world checks, use [Kirbycope’s one-chunk Bedrock world](https://github.com/kirbycope/one-chunk-bedrock) and [Mojang’s GameTest structures](https://github.com/microsoft/minecraft-gametests). Fixtures from those projects are not bundled.
 
-## Roadmap
-
-1. Complete and independently verify Bedrock NBT import, block entity retention, and accurate geometry/textures.
-2. Implement version-aware parsers, serializers, conversion reports, and round-trip tests.
-3. Implement Bedrock LevelDB world parsing, tiled top-down maps, and selection.
-4. Implement 3D selection height refinement, extraction, validated export.
-5. Add Java worlds and advanced editing.
-
-## Security
-
-Files are read locally in the browser. No upload endpoint is provided. Large and malformed files are rejected. Browser memory use can still be substantial for large imports; more streaming and worker-based limits are planned.
+Format references: [Google LevelDB table and log formats](https://github.com/google/leveldb/tree/main/doc), [Mojang LevelDB fork](https://github.com/Mojang/leveldb-mcpe), and [Bedrock structure data model](https://wiki.bedrock.dev/nbt/mcstructure).
 
 ## License
 
-No license granted yet; repository owner must choose one.
+No license is granted by the repository at present. Minecraft is a trademark of its respective owner; this app is not affiliated with Mojang or Microsoft.

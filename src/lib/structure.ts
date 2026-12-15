@@ -1,15 +1,20 @@
+import type { NbtCompound } from "./nbt";
 export type BlockState = Record<string, string | number | boolean>;
 export interface StructureBlock {
   x: number; y: number; z: number;
   name: string;
   states: BlockState;
   layer: number;
+  rawPalette?: NbtCompound;
 }
 export interface Structure {
   format: "mcstructure";
   size: readonly [number, number, number];
   blocks: StructureBlock[];
   warnings: string[];
+  origin?: readonly [number,number,number];
+  originalBedrock?: Uint8Array<ArrayBuffer>;
+  positionData?: NbtCompound;
 }
 export function volume(size: readonly [number, number, number]): number {
   if (size.some(n => !Number.isSafeInteger(n) || n <= 0)) throw new Error("Invalid structure dimensions");
@@ -32,7 +37,7 @@ export function isAir(name: string): boolean {
   return name === "air" || name === "minecraft:air" || name === "minecraft:cave_air" || name === "minecraft:void_air";
 }
 export function nonAir(blocks: StructureBlock[]): number {
-  return blocks.filter(b => !isAir(b.name)).length;
+  return blocks.reduce((count,b)=> count + Number(!isAir(b.name)),0);
 }
 export function inspectBlock(structure: Structure, x: number, y: number, z: number): StructureBlock[] {
   indexOf(x,y,z,structure.size);

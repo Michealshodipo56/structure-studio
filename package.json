@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/lib/*.test.ts"
+    "test": "node --import tsx --test src/lib/*.test.ts"
   },
   "dependencies": {
     "next": "^15.5.0",
@@ -15,8 +15,7 @@
     "react-dom": "^19.1.0",
     "three": "^0.180.0",
     "@react-three/fiber": "^9.3.0",
-    "@react-three/drei": "^10.7.0",
-    "prismarine-nbt": "^2.7.0"
+    "@react-three/drei": "^10.7.0"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

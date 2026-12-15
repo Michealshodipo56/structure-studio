@@ -1,0 +1,72 @@
+import { checksum, dataView, decompress, MiB } from "./binary";
+const MAX_ZIP = 96 * MiB;
+const MAX_WORLD_DB = 160 * MiB;
+const MAX_FILE = 64 * MiB;
+const MAX_ENTRIES = 15_000;
+const decode = new TextDecoder();
+export type LocalWorldFiles = Map<string, { size: number; read(): Promise<Uint8Array> }>;
+function relevant(path: string) {
+  const parts = path.replaceAll("\\", "/").split("/");
+  if (parts.includes("..") || parts[0] === "" || parts.some(p => p.includes("\0"))) return null;
+  if (parts.at(-2)?.toLowerCase() !== "db") return null;
+  const name = parts.at(-1)!;
+  if (!/^(?:CURRENT|MANIFEST-\d+|\d+\.(?:ldb|sst|log))$/.test(name)) return null;
+  return { name, root: parts.slice(0, -2).join("/") };
+}
+function add(files: LocalWorldFiles, name: string, source: { size: number; read(): Promise<Uint8Array> }) {
+  if (files.has(name)) throw new Error("Multiple databases or duplicate database files found. Select one world.");
+  if (source.size > MAX_FILE) throw new Error("An individual database file is larger than 64 MiB.");
+  files.set(name, source);
+}
+function validate(files: LocalWorldFiles, roots: Set<string>) {
+  if (roots.size !== 1 || !files.has("CURRENT")) throw new Error("No single Bedrock world database found. Choose the original world folder or .mcworld export, not a Java world.");
+  if ([...files.values()].reduce((n,file) => n + file.size,0) > MAX_WORLD_DB)
+    throw new Error("This world’s database exceeds 160 MiB. Try a smaller copy of the world.");
+  return files;
+}
+export function folderFiles(entries: File[]): LocalWorldFiles {
+  if (entries.length > MAX_ENTRIES) throw new Error("Folder contains too many files.");
+  const files: LocalWorldFiles = new Map(), roots = new Set<string>();
+  for (const file of entries) {
+    const entry = relevant(file.webkitRelativePath || "");
+    if (!entry) continue;
+    roots.add(entry.root);
+    add(files, entry.name, {size: file.size, read: async () => new Uint8Array(await file.arrayBuffer())});
+  }
+  return validate(files, roots);
+}
+export async function archiveFiles(file: Blob): Promise<LocalWorldFiles> {
+  if (file.size > MAX_ZIP || file.size < 22) throw new Error("Choose a .mcworld/.zip between 22 bytes and 96 MiB.");
+  const tailAt = Math.max(0, file.size - 65_557);
+  const tail = new Uint8Array(await file.slice(tailAt).arrayBuffer()), view = dataView(tail);
+  let at = tail.length - 22;
+  for (; at >= 0; at--) if (view.getUint32(at,true) === 0x06054b50 && at + 22 + view.getUint16(at + 20,true) === tail.length) break;
+  if (at < 0 || view.getUint16(at + 4,true) || view.getUint16(at + 6,true)) throw new Error("Not a single-part Bedrock ZIP archive");
+  const count = view.getUint16(at + 10,true), cdSize = view.getUint32(at + 12,true), cdAt = view.getUint32(at + 16,true);
+  if (count > MAX_ENTRIES || view.getUint16(at + 8,true) !== count || cdSize > 8 * MiB || cdAt + cdSize > tailAt + at)
+    throw new Error("ZIP directory exceeds safety limits or uses ZIP64");
+  const cd = new Uint8Array(await file.slice(cdAt, cdAt + cdSize).arrayBuffer()), d = dataView(cd);
+  const files: LocalWorldFiles = new Map(), roots = new Set<string>(); let p = 0;
+  for (let i = 0; i < count; i++) {
+    if (p + 46 > cd.length || d.getUint32(p,true) !== 0x02014b50) throw new Error("Invalid ZIP directory");
+    const flags = d.getUint16(p + 8,true), method = d.getUint16(p + 10,true), crc = d.getUint32(p + 16,true),
+      encoded = d.getUint32(p + 20,true), size = d.getUint32(p + 24,true),
+      len = d.getUint16(p + 28,true), header = d.getUint32(p + 42,true);
+    const end = p + 46 + len + d.getUint16(p + 30,true) + d.getUint16(p + 32,true);
+    if (end > cd.length) throw new Error("Truncated ZIP directory");
+    const entry = relevant(decode.decode(cd.subarray(p + 46, p + 46 + len))); p = end;
+    if (!entry) continue;
+    if ((flags & 1) || (method !== 0 && method !== 8) || header + 30 > cdAt) throw new Error("Unsupported or encrypted database ZIP entry");
+    roots.add(entry.root); add(files,entry.name,{size,read:async () => {
+      const h = new DataView(await file.slice(header,header + 30).arrayBuffer());
+      if (h.getUint32(0,true) !== 0x04034b50 || h.getUint16(8,true) !== method) throw new Error("Corrupt ZIP entry header");
+      const start = header + 30 + h.getUint16(26,true) + h.getUint16(28,true);
+      if (start + encoded > cdAt) throw new Error("Truncated ZIP database file");
+      const bytes = new Uint8Array(await file.slice(start,start + encoded).arrayBuffer());
+      const decoded = method === 0 ? bytes : await decompress(bytes,"deflate-raw",size);
+      if (decoded.length !== size || checksum(decoded,0xedb88320) !== crc) throw new Error("ZIP entry failed integrity check");
+      return decoded;
+    }});
+  }
+  return validate(files,roots);
+}
