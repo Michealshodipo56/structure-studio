@@ -1,15 +1,19 @@
+import type { NbtCompound } from "./nbt";
 export type BlockState = Record<string, string | number | boolean>;
 export interface StructureBlock {
   x: number; y: number; z: number;
   name: string;
   states: BlockState;
   layer: number;
+  rawPalette?: NbtCompound;
 }
 export interface Structure {
   format: "mcstructure";
   size: readonly [number, number, number];
   blocks: StructureBlock[];
   warnings: string[];
+  origin?: readonly [number,number,number];
+  originalBedrock?: Uint8Array<ArrayBuffer>;
 }
 export function volume(size: readonly [number, number, number]): number {
   if (size.some(n => !Number.isSafeInteger(n) || n <= 0)) throw new Error("Invalid structure dimensions");
