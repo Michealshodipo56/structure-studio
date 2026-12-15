@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect,useRef,useState,useMemo} from "react";
+import {useEffect,useRef,useState} from "react";
 import type {PointerEvent} from "react";
 import type {Bounds,WorldDimension} from "@/lib/world";
 
@@ -17,39 +17,49 @@ export default function WorldMap({dimension,box,onBox}:{dimension:WorldDimension
     [hover,setHover]=useState<Point|null>(null),[mode,setMode]=useState<"select"|"pan">("select");
   const drag=useRef<{x:number;y:number;view:View}|null>(null);
   const b=dimension.bounds;
-  const pictures=useMemo(()=>dimension.columns.map(c=>{
+  const tiles=useRef(new Map<WorldDimension["columns"][number],HTMLCanvasElement>());
+  useEffect(()=>{setView(center(dimension));setAnchor(null);setHover(null);tiles.current.clear();},[dimension]);
+  function tile(c:WorldDimension["columns"][number]){
+    const cached=tiles.current.get(c);
+    if(cached)return cached;
     const canvas=document.createElement("canvas");canvas.width=canvas.height=16;
     const context=canvas.getContext("2d");
     if(context){
       const pixels=context.createImageData(16,16);
       for(let z=0;z<16;z++)for(let x=0;x<16;x++){
         const index=x*16+z,color=c.colors[index];
-        if(!color) continue;
+        if(!color)continue;
         const offset=(z*16+x)*4,shade=Math.max(.7,Math.min(1.27,1+(c.heights[index]-64)*.003));
         pixels.data[offset]=(color>>16&255)*shade; pixels.data[offset+1]=(color>>8&255)*shade;
         pixels.data[offset+2]=(color&255)*shade; pixels.data[offset+3]=255;
       }
       context.putImageData(pixels,0,0);
     }
-    return {canvas,x:c.x*16,z:c.z*16};
-  }),[dimension]);
+    if(tiles.current.size>=512)tiles.current.delete(tiles.current.keys().next().value!);
+    tiles.current.set(c,canvas);
+    return canvas;
+  }
   useEffect(()=>{
     const ctx=cv.current?.getContext("2d"); if(!ctx)return;
     ctx.fillStyle="#0d1720";ctx.fillRect(0,0,W,H);
     const {scale,x,z}=view, px=(vx:number)=>(vx-x)*scale+W/2, py=(vz:number)=>(vz-z)*scale+H/2;
     ctx.imageSmoothingEnabled=false;
-    for(const item of pictures){
-      const left=px(item.x),top=py(item.z),d=16*scale;
+    for(const column of dimension.columns){
+      const left=px(column.x*16),top=py(column.z*16),d=16*scale;
       if(left>W||top>H||left+d<0||top+d<0)continue;
-      // Keep isolated chunks visible in distant overview, but preserve coordinates while zoomed.
-      ctx.drawImage(item.canvas,left,top,Math.max(1,d),Math.max(1,d));
+      if(scale<0.5){
+        const color=column.colors[136]||column.colors.find(Boolean);
+        if(!color)continue;
+        ctx.fillStyle="#"+color.toString(16).padStart(6,"0");
+        ctx.fillRect(left,top,Math.max(1,d),Math.max(1,d));
+      }else ctx.drawImage(tile(column),left,top,d,d);
     }
     const r=anchor&&hover ? {minX:Math.min(anchor.x,hover.x),maxX:Math.max(anchor.x,hover.x),minZ:Math.min(anchor.z,hover.z),maxZ:Math.max(anchor.z,hover.z)}:box;
     ctx.fillStyle="#c7ec8b45";ctx.strokeStyle="#d2ff9b";ctx.lineWidth=2;
     const left=px(r.minX),top=py(r.minZ),width=(r.maxX-r.minX+1)*scale,height=(r.maxZ-r.minZ+1)*scale;
     if(width>0&&height>0){ctx.fillRect(left,top,width,height);ctx.strokeRect(left,top,width,height);}
     if(anchor&&!hover){ctx.fillStyle="#d2ff9b";ctx.fillRect(px(anchor.x),py(anchor.z),Math.max(3,scale),Math.max(3,scale));}
-  },[view,pictures,box,anchor,hover]);
+  },[view,dimension,box,anchor,hover]);
   function relative(e:PointerEvent<HTMLCanvasElement>){
     const r=e.currentTarget.getBoundingClientRect();
     return {x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};

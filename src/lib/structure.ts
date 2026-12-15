@@ -36,7 +36,7 @@ export function isAir(name: string): boolean {
   return name === "air" || name === "minecraft:air" || name === "minecraft:cave_air" || name === "minecraft:void_air";
 }
 export function nonAir(blocks: StructureBlock[]): number {
-  return blocks.filter(b => !isAir(b.name)).length;
+  return blocks.reduce((count,b)=> count + Number(!isAir(b.name)),0);
 }
 export function inspectBlock(structure: Structure, x: number, y: number, z: number): StructureBlock[] {
   indexOf(x,y,z,structure.size);
