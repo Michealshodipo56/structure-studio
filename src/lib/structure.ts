@@ -14,6 +14,7 @@ export interface Structure {
   warnings: string[];
   origin?: readonly [number,number,number];
   originalBedrock?: Uint8Array<ArrayBuffer>;
+  positionData?: NbtCompound;
 }
 export function volume(size: readonly [number, number, number]): number {
   if (size.some(n => !Number.isSafeInteger(n) || n <= 0)) throw new Error("Invalid structure dimensions");

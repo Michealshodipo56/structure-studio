@@ -18,9 +18,8 @@ export async function parseMcstructure(buffer: ArrayBuffer): Promise<Structure> 
   const r = new NbtReader(bytes);
   const {value: root} = r.root();
   if (r.at!==bytes.length) throw new Error("Unexpected trailing bytes in Bedrock structure");
-  if (root.format_version?.value !== 1 || root.compression?.value === 1) throw new Error("This viewer supports uncompressed Bedrock format 1, optionally wrapped in gzip");
   const size=checkSize(root.size), count=volume(size);
-  const structure=compound(root.structure,"structure"), palettes=compound(structure.palette,"structure palette");
+  const structure=await readBedrockCompound(root), palettes=compound(structure.palette,"structure palette");
   const palette=compound(palettes.default,"default palette"), blocksRaw=list(palette.block_palette,10,"block palette") as NbtCompound[];
   if (blocksRaw.length>65536) throw new Error("Block palette exceeds safety limit");
   const outer=structure.block_indices;
@@ -53,6 +52,17 @@ export async function parseMcstructure(buffer: ArrayBuffer): Promise<Structure> 
   const origin=orig?.length===3 ? [orig[0],orig[1],orig[2]] as const : undefined;
   return {format:"mcstructure",size,blocks,origin,originalBedrock:bytes,
     warnings:["Original Bedrock entity data, block-position data, and palette tag types are preserved when downloading this original or converting it to portable JSON. They are not visualized."]};
+}
+export async function readBedrockCompound(root:NbtCompound):Promise<NbtCompound>{
+  const version=root.format_version?.value, compression=root.compression?.value??0;
+  if(version!==1&&version!==2)throw new Error("Unsupported Bedrock structure format");
+  if(compression===0)return compound(root.structure,"structure");
+  if(version!==2||compression!==1||root.structure?.type!==7)throw new Error("Unsupported Bedrock structure compression");
+  const bytes=await decompress(root.structure.value as Uint8Array,"deflate",MAX_STRUCT_FILE);
+  const reader=new NbtReader(bytes);
+  const inner=reader.root().value;
+  if(reader.at!==bytes.length)throw new Error("Unexpected data after compressed structure");
+  return inner;
 }
 const defaultVersion=18168865;
 function generatePalette(block:Structure["blocks"][number]):NbtCompound {
@@ -96,7 +106,7 @@ export function writeMcstructure(structure:Structure): Uint8Array<ArrayBuffer> {
     structure:tag(10,{
       block_indices:nbtList(9,[{elementType:3,items:Array.from(first)},{elementType:3,items:Array.from(second)}]),
       entities:nbtList(10,[]),
-      palette:tag(10,{default:tag(10,{block_palette:nbtList(10,palette),block_position_data:tag(10,{})})})
+      palette:tag(10,{default:tag(10,{block_palette:nbtList(10,palette),block_position_data:tag(10,structure.positionData??{})})})
     })
   });
 }

@@ -1,12 +1,12 @@
-import { NbtReader, type NbtCompound } from "./nbt";
-import { extractSubchunks, type SubchunkRecord } from "./leveldb";
+import { NbtReader, tag, type NbtCompound } from "./nbt";
+import { readTerrainDb, type SubchunkRecord, type BlockEntityRecord } from "./leveldb";
 import type { LocalWorldFiles } from "./world-files";
-import { isAir, type BlockState, type Structure } from "./structure";
+import { indexOf, isAir, type BlockState, type Structure } from "./structure";
 export type Bounds = { minX:number; maxX:number; minZ:number; maxZ:number; minY:number; maxY:number };
 export type PaletteBlock = { name:string; states:BlockState; raw:NbtCompound };
 type Storage = { indices:Uint16Array; palette:PaletteBlock[] };
 export type Column = {x:number; z:number; records: SubchunkRecord[]; heights:Int16Array; colors:Uint32Array; topMin:number; topMax:number};
-export type WorldDimension = { id:number; bounds:Bounds; columns:Column[]; rejected:number };
+export type WorldDimension = { id:number; bounds:Bounds; columns:Column[]; rejected:number; blockEntities:BlockEntityRecord[] };
 export type World = { dimensions:WorldDimension[]; warnings:string[] };
 const NO_SURFACE = -32768;
 export const MAX_SELECTION = 524_288;
@@ -68,7 +68,7 @@ export function mapColor(name: string) {
 }
 const min = Math.min, max = Math.max;
 export async function readWorld(files: LocalWorldFiles, progress?: (message:string)=>void): Promise<World> {
-  const records = await extractSubchunks(files,progress), groups = new Map<number,Map<string,SubchunkRecord[]>>();
+  const {subchunks:records,blockEntities}=await readTerrainDb(files,progress), groups = new Map<number,Map<string,SubchunkRecord[]>>();
   for (const record of records) {
     let columns = groups.get(record.dimension);
     if (!columns) { columns = new Map(); groups.set(record.dimension,columns); }
@@ -78,7 +78,7 @@ export async function readWorld(files: LocalWorldFiles, progress?: (message:stri
   }
   const dimensions: WorldDimension[] = [], warnings: string[] = [];
   for (const [id,group] of groups) {
-    const dim: WorldDimension = {id,columns:[],rejected:0,bounds:{minX:Infinity,maxX:-Infinity,minZ:Infinity,maxZ:-Infinity,minY:Infinity,maxY:-Infinity}};
+    const dim: WorldDimension = {id,columns:[],rejected:0,blockEntities:blockEntities.filter(b=>b.dimension===id),bounds:{minX:Infinity,maxX:-Infinity,minZ:Infinity,maxZ:-Infinity,minY:Infinity,maxY:-Infinity}};
     let visited = 0;
     for (const items of group.values()) {
       if (++visited % 20 === 0) { progress?.("Mapping terrain " + visited + " / " + group.size); await new Promise(resolve => setTimeout(resolve,0)); }
@@ -128,7 +128,8 @@ export function selectStructure(dim: WorldDimension, box:Bounds): Structure {
   if (size[0] > 64 || size[1] > 256 || size[2] > 64 || size[0]*size[1]*size[2]>MAX_SELECTION)
     throw new Error("Select up to 64×256×64 blocks, at most 524,288 positions. Export larger builds in sections.");
   const blocks: Structure["blocks"] = [];
-  let covered = 0;
+  const positionData:NbtCompound=Object.create(null);
+  let covered = 0, droppedEntities=0;
   for (const col of dim.columns) {
     const sx=col.x*16, sz=col.z*16;
     if (sx>maxX || sx+15<minX || sz>maxZ || sz+15<minZ) continue;
@@ -150,8 +151,28 @@ export function selectStructure(dim: WorldDimension, box:Bounds): Structure {
     }
   }
   if (!covered) throw new Error("This selection does not overlap saved terrain. Choose a colored area on the map.");
-  const warnings = ["World extraction preserves terrain and the secondary block layer; it does not include entities, block-entity data, inventories, or biome data."];
+  const occupied=new Set(blocks.filter(b=>b.layer===0&&!isAir(b.name)).map(b=>indexOf(b.x,b.y,b.z,size)));
+  for(const record of dim.blockEntities){
+    const sx=record.x*16,sz=record.z*16;
+    if(sx>maxX||sx+15<minX||sz>maxZ||sz+15<minZ)continue;
+    const reader=new NbtReader(record.data);
+    try{
+      while(reader.at<record.data.length){
+        const data=reader.root().value;
+        if(data.x?.type!==3||data.y?.type!==3||data.z?.type!==3){droppedEntities++;continue;}
+        const x=Number(data.x.value),y=Number(data.y.value),z=Number(data.z.value);
+        if(x<minX||x>maxX||y<minY||y>maxY||z<minZ||z>maxZ)continue;
+        if(Math.floor(x/16)!==record.x||Math.floor(z/16)!==record.z){droppedEntities++;continue;}
+        const i=indexOf(x-minX,y-minY,z-minZ,size);
+        if(!occupied.has(i)||Object.hasOwn(positionData,i)){droppedEntities++;continue;}
+        positionData[i]=tag(10,{block_entity_data:tag(10,data)});
+      }
+    }catch{droppedEntities++;}
+  }
+  const warnings = ["World extraction preserves terrain, the secondary block layer and readable block entities within the selection. It does not include mobs, players, biome data or scheduled ticks."];
+  if(Object.keys(positionData).length)warnings.push("Some block entities depend on neighboring blocks. Include both halves of paired containers and test the result in Minecraft.");
+  if(droppedEntities)warnings.push("Some block-entity data was unavailable or invalid and could not be included.");
   if (covered < size[0]*size[1]*size[2])
     warnings.push("Some positions have no readable saved terrain. Those positions are set to leave the destination unchanged, not replace it with air.");
-  return {format:"mcstructure",size,blocks,warnings,origin:[minX,minY,minZ]};
+  return {format:"mcstructure",size,blocks,warnings,origin:[minX,minY,minZ],positionData};
 }

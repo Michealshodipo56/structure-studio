@@ -1,5 +1,5 @@
 import { decompress, MiB } from "./binary";
-import { parseMcstructure, writeMcstructure, MAX_STRUCT_FILE, MAX_STRUCT_POSITIONS } from "./bedrock";
+import { parseMcstructure, readBedrockCompound, writeMcstructure, MAX_STRUCT_FILE, MAX_STRUCT_POSITIONS } from "./bedrock";
 import { compound, list, NbtReader, NbtWriter, tag, type NbtCompound } from "./nbt";
 import { indexOf, isAir, volume, type Structure } from "./structure";
 export type OutputFormat = "bedrock" | "portable" | "java";
@@ -17,10 +17,11 @@ function decode64(value:string){
   if(value.length>4*Math.ceil(MAX_STRUCT_FILE/3)||value.length%4) throw new Error("Portable archive exceeds import limits");
   const raw=atob(value); return Uint8Array.from(raw,c=>c.charCodeAt(0));
 }
-function unsupportedDetail(structure:Structure) {
+async function unsupportedDetail(structure:Structure) {
+  if(structure.positionData&&Object.keys(structure.positionData).length)return true;
   if (!structure.originalBedrock) return false;
   const root=new NbtReader(structure.originalBedrock).root().value;
-  const s=compound(root.structure,"structure"), palettes=compound(s.palette,"palette");
+  const s=await readBedrockCompound(root), palettes=compound(s.palette,"palette");
   const d=compound(palettes.default,"default palette");
   return Object.keys(palettes).length!==1 || (s.entities && list(s.entities,10,"entities").length>0) ||
     (d.block_position_data && Object.keys(compound(d.block_position_data,"position data")).length>0);
@@ -52,7 +53,7 @@ function parseJava(raw:Uint8Array):Structure {
   return {format:"mcstructure",size,blocks,warnings:["Java template converted with the basic block mapping. Entity and complex block formats are rejected rather than silently changed."]};
 }
 async function writeJava(structure:Structure):Promise<Uint8Array<ArrayBuffer>> {
-  if(unsupportedDetail(structure)||structure.blocks.some(b=>b.layer!==0 && !isAir(b.name)))
+  if(await unsupportedDetail(structure)||structure.blocks.some(b=>b.layer!==0 && !isAir(b.name)))
     throw new Error("Java conversion would drop entity data, alternate palettes or the secondary block layer. Choose Bedrock or portable JSON instead.");
   const indexes=new Map<string,number>(), palette:NbtCompound[]=[], blocks:NbtCompound[]=[];
   for(const b of structure.blocks){

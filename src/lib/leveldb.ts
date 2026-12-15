@@ -7,10 +7,15 @@ export interface SubchunkRecord {
   x: number; z: number; y: number; dimension: number; data: Uint8Array;
 }
 type Key = Omit<SubchunkRecord, "data">;
+export type BlockEntityRecord=Omit<SubchunkRecord,"y">;
 function subchunkKey(key: Uint8Array): Key | undefined {
   if ((key.length !== 10 && key.length !== 14) || key[key.length - 2] !== 0x2f) return;
   const v = dataView(key);
   return {x:v.getInt32(0,true), z:v.getInt32(4,true), dimension:key.length === 14 ? v.getInt32(8,true) : 0, y:v.getInt8(key.length - 1)};
+}
+function blockEntityKey(key:Uint8Array):Omit<BlockEntityRecord,"data">|undefined{
+  if((key.length!==9&&key.length!==13)||key.at(-1)!==0x31)return;
+  const v=dataView(key);return {x:v.getInt32(0,true),z:v.getInt32(4,true),dimension:key.length===13?v.getInt32(8,true):0};
 }
 function* logs(bytes: Uint8Array): Generator<Uint8Array> {
   const view = dataView(bytes);
@@ -155,7 +160,7 @@ function replay(bytes: Uint8Array, onEntry: EntryHandler) {
     if (!r.done) throw new Error("Unexpected data after LevelDB write batch");
   }
 }
-export async function extractSubchunks(files: LocalWorldFiles, progress?: (message: string) => void): Promise<SubchunkRecord[]> {
+export async function readTerrainDb(files: LocalWorldFiles, progress?: (message: string) => void) {
   const current = files.get("CURRENT");
   if (!current || current.size > 1024) throw new Error("Invalid LevelDB CURRENT file");
   const name = decoder.decode(await current.read()).trim();
@@ -166,11 +171,20 @@ export async function extractSubchunks(files: LocalWorldFiles, progress?: (messa
   const journal = [...files].filter(([n]) => /^\d+\.log$/.test(n) &&
     (Number(n.split(".")[0]) === meta.previous || Number(n.split(".")[0]) >= meta.log));
   const latest = new Map<string,{version: bigint; hit?: SubchunkRecord}>();
-  let retained = 0; let legacy = 0;
+  const latestEntities=new Map<string,{version:bigint;hit?:BlockEntityRecord}>();
+  let retained = 0; let legacy = 0; let entityBytes=0;
   const collect: EntryHandler = (raw,version,value) => {
     const k = subchunkKey(raw);
     if (!k) {
-      if (value && (raw.length === 9 || raw.length === 13) && raw.at(-1) === 0x30) legacy++;
+      const entity=blockEntityKey(raw);
+      if(entity){
+        const id=[entity.dimension,entity.x,entity.z].join("/");
+        const old=latestEntities.get(id);
+        if(old&&old.version>=version)return;
+        entityBytes+=(value?.length||0)-(old?.hit?.data.length||0);
+        if(entityBytes>16*MiB||(!old&&latestEntities.size>=20_000))throw new Error("World block data exceeds the import limit");
+        latestEntities.set(id,{version,hit:value?{...entity,data:Uint8Array.from(value)}:undefined});
+      }else if (value && (raw.length === 9 || raw.length === 13) && raw.at(-1) === 0x30) legacy++;
       return;
     }
     const id = [k.dimension,k.x,k.z,k.y].join("/");
@@ -194,5 +208,8 @@ export async function extractSubchunks(files: LocalWorldFiles, progress?: (messa
   }
   const subchunks = [...latest.values()].flatMap(entry => entry.hit ? [entry.hit] : []);
   if (!subchunks.length) throw new Error(legacy ? "This world has legacy pre-palette terrain. Re-save it in a modern Bedrock version first." : "No saved Bedrock terrain subchunks found in this world.");
-  return subchunks;
+  return {subchunks,blockEntities:[...latestEntities.values()].flatMap(e=>e.hit?[e.hit]:[])};
+}
+export async function extractSubchunks(files:LocalWorldFiles,progress?:(message:string)=>void){
+  return (await readTerrainDb(files,progress)).subchunks;
 }

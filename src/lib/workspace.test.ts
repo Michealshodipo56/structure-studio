@@ -144,3 +144,35 @@ test("keeps typed Bedrock block-entity/position NBT in native and portable downl
   const result=await convertTemplate(parsed,"portable");
   assert.deepEqual((await openTemplate(new File([result.data],"entity.json"))).originalBedrock,bytes);
 });
+
+test("modern Bedrock v2 zlib structure stays readable and retains original NBT",async()=>{
+  const base=writeMcstructure(basic);
+  const root=new NbtReader(base).root().value;
+  const inner=new NbtWriter().root(root.structure.value as Record<string,ReturnType<typeof tag>>,"structure");
+  root.format_version=tag(3,2);
+  root.compression=tag(1,1);
+  root.structure=tag(7,deflateSync(inner));
+  const compressed=new NbtWriter().root(root);
+  const parsed=await parseMcstructure(compressed.buffer);
+  assert.deepEqual(parsed.size,basic.size);
+  assert.equal(parsed.blocks[0].name,"minecraft:stone");
+  assert.deepEqual(writeMcstructure(parsed),compressed);
+  assert.equal((await convertTemplate(parsed,"java")).extension,"nbt");
+});
+test("world extraction saves a selected block entity but not those outside the rectangle",async()=>{
+  const src=fixture();
+  const entity=(x:number)=>new NbtWriter().root({x:tag(3,x),y:tag(3,-4),z:tag(3,49),id:tag(8,"Chest"),
+    Items:tag(9,{elementType:10,items:[{Name:tag(8,"minecraft:diamond"),Count:tag(1,3),Slot:tag(1,0)}]})});
+  const writes=logRecord(cat(le64(100),le32(2),
+    bytes(1),field(key(-2,3,-1)),field(subchunk("minecraft:chest",-1)),
+    bytes(1),field(cat(le32(-2),le32(3),bytes(0x31))),field(cat(entity(-31),entity(-30)))));
+  src.set("000005.log",cat(src.get("000005.log")!,writes));
+  const world=await readWorld(asWorld(src));
+  const selection=selectStructure(world.dimensions[0],{minX:-31,maxX:-31,minZ:49,maxZ:49,minY:-4,maxY:-4});
+  assert.deepEqual(Object.keys(selection.positionData??{}),["0"]);
+  const raw=writeMcstructure(selection);
+  const reopened=await parseMcstructure(raw.buffer);
+  assert.equal(reopened.blocks[0].name,"minecraft:chest");
+  assert.deepEqual(writeMcstructure(reopened),raw);
+  await assert.rejects(()=>convertTemplate(selection,"java"),/would drop entity data/);
+});

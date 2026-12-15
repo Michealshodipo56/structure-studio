@@ -9,13 +9,13 @@ Open a supported Minecraft Bedrock world on your device, find a build on a top-d
 3. Set the Y bottom and top. Coordinates are inclusive. **Preview selection in 3D** opens the selected blocks; use the vertical slice to inspect individual levels.
 4. **Download .mcstructure**. The app reopens the produced file and checks its dimensions before offering the download. The live Minecraft import into a structure block still depends on the game version and platform.
 
-The map shows saved terrain, not generated chunks absent from the world export. It uses highest saved non-air blocks, simplified colors, north-up negative Z, and does not load Minecraft textures. Missing positions in an extraction remain unset, so they do not clear the destination. The extraction preserves saved block states and the second block layer, but does **not** currently extract entities, block entities, inventories, or biome data from world databases. Open a stable export after leaving the game; do not try to read an in-use database.
+The map shows saved terrain, not generated chunks absent from the world export. It uses highest saved non-air blocks, simplified colors, north-up negative Z, and does not load Minecraft textures. Missing positions in an extraction remain unset, so they do not clear the destination. The extraction preserves saved block states and the second block layer, plus readable block entities within the selection (for example, container inventories). It does **not** extract mobs, players, scheduled ticks, or biome data from world databases. Open a stable export after leaving the game; do not try to read an in-use database.
 
 ## Viewer and converter
 
 | Format | Import | Export | Scope |
 | --- | --- | --- | --- |
-| Bedrock `.mcstructure` | Yes | Yes | Format 1, little-endian NBT; optional whole-file gzip on import. Original structures are downloaded as native NBT without rebuilding their entity or palette tags. |
+| Bedrock `.mcstructure` | Yes | Yes | Formats 1 and 2, little-endian NBT (including v2 zlib structure payloads); optional whole-file gzip on import. Original structures are downloaded as native NBT without rebuilding their entity or palette tags. |
 | Structure Studio portable `.json` | Yes | Yes | A JSON envelope around original/native Bedrock NBT. This is a lossless archive, not a game format. |
 | Java Edition structure `.nbt` | Basic | Basic | Single-palette templates containing a conservative set of shared blocks. Writes gzip Java 1.20.1 template NBT. Unsupported states, alternate palettes and entity data are rejected rather than silently dropped. No Java-world support. |
 
@@ -24,7 +24,7 @@ Open **Structure Viewer** for dimensions, orbit/pan/zoom and layer slicing. Open
 ## Data and limits
 
 - Reads the active LevelDB manifest, active SSTables, and applicable write journals. Resolves values by sequence and honors deletes. Supports ordinary entries, Snappy, zlib, and Bedrock raw deflate.
-- Modern disk-paletted Bedrock subchunks v1, v8 and v9; no legacy numeric terrain decoding or Bedrock structure format 2. Malformed or unsupported subchunks are reported and left out of partial maps.
+- Modern disk-paletted Bedrock subchunks v1, v8 and v9; no legacy numeric terrain decoding. Malformed or unsupported subchunks are reported and left out of partial maps.
 - Archive cap 96 MiB (no ZIP64, multi-part archives or encryption). Database cap 160 MiB, 64 MiB per file and 20,000 terrain subchunks. Template import cap 32 MiB and 524,288 positions. Extraction cap 64 × 256 × 64 with 524,288 positions at most. This is a bounded creator tool, not a full-world editor.
 - No world data is uploaded or modified. User downloads are generated in the browser. ZIP, SST and WAL checksums are validated.
 
@@ -40,7 +40,7 @@ npm run build
 npm run dev
 ```
 
-Visit http://localhost:3000. The tests construct synthetic Bedrock databases and exercises include ZIP/folder import, signed chunk positions, active table selection, latest write/delete ordering, typed NBT retention, and Java/Bedrock export round trips. For independent real-world checks, use [Kirbycope’s one-chunk Bedrock world](https://github.com/kirbycope/one-chunk-bedrock) and [Mojang’s GameTest structures](https://github.com/microsoft/minecraft-gametests). Fixtures from those projects are not bundled.
+Visit http://localhost:3000. The tests construct synthetic Bedrock databases and cover ZIP/folder import, signed chunk positions, active table selection, latest write/delete ordering, typed NBT retention, and Java/Bedrock export round trips. For independent real-world checks, use [Kirbycope’s one-chunk Bedrock world](https://github.com/kirbycope/one-chunk-bedrock) and [Mojang’s GameTest structures](https://github.com/microsoft/minecraft-gametests). Fixtures from those projects are not bundled.
 
 Format references: [Google LevelDB table and log formats](https://github.com/google/leveldb/tree/main/doc), [Mojang LevelDB fork](https://github.com/Mojang/leveldb-mcpe), and [Bedrock structure data model](https://wiki.bedrock.dev/nbt/mcstructure).
 
