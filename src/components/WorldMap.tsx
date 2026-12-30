@@ -30,7 +30,7 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
  const b=dimension.bounds;
  const columns=useMemo(()=>new Map(dimension.columns.map(c=>[c.x+'/'+c.z,c])),[dimension]);
  useEffect(()=>{tiles.current.clear();surfaces.current.clear();setAnchor(null);setHover(null);firstResize.current=true;scheduleView(()=>openingView(dimension,size));return()=>{if(pendingView.current!==null){cancelAnimationFrame(pendingView.current);pendingView.current=null;}};},[dimension]);
- useEffect(()=>{const el=stage.current;if(!el)return;const ro=new ResizeObserver(([entry])=>{if(entry.contentRect.width<1||entry.contentRect.height<1)return;const next={w:Math.round(entry.contentRect.width),h:Math.round(entry.contentRect.height)};setSize(next);if(firstResize.current){firstResize.current=false;scheduleView(()=>openingView(dimension,next));}});ro.observe(el);return()=>ro.disconnect();},[dimension,scheduleView]);
+ useEffect(()=>{const el=stage.current;if(!el)return;const ro=new ResizeObserver(([entry])=>{if(entry.contentRect.width<1||entry.contentRect.height<1){queueRef.current=[];return;}const next={w:Math.round(entry.contentRect.width),h:Math.round(entry.contentRect.height)};setSize(next);if(firstResize.current){firstResize.current=false;scheduleView(()=>openingView(dimension,next));}});ro.observe(el);return()=>ro.disconnect();},[dimension,scheduleView]);
  const scaleBounds=useCallback((s:Size)=>[Math.max(.000025,fit(dimension,s).scale/4),160] as const,[dimension]);
  const zoom=useCallback((factor:number,point?:Point)=>{scheduleView(v=>{const [min,max]=scaleBounds(size),scale=clamp(v.scale*factor,min,max);const p=point??{x:size.w/2,y:size.h/2};return {x:v.x+(p.x-size.w/2)*(1/v.scale-1/scale),z:v.z+(p.y-size.h/2)*(1/v.scale-1/scale),scale};});},[size,scaleBounds,scheduleView]);
  useEffect(()=>{const el=cv.current;if(!el)return;const wheel=(e:WheelEvent)=>{e.preventDefault();const r=el.getBoundingClientRect(),factor=e.deltaMode===1?16:e.deltaMode===2?size.h:1;
@@ -85,7 +85,7 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
   for(const c of visible){const {x:left,y:top}=screen({x:c.x*16,z:c.z*16});
    if(c.surfaceState==="unreadable"||!c.colors.length){ctx.fillStyle=c.surfaceState==='unreadable'?'#825644':'#52694b';ctx.fillRect(Math.floor(left),Math.floor(top),Math.max(1,Math.ceil(d)),Math.max(1,Math.ceil(d)));continue;}
    if(view.scale<.38){const i=c.colors[136]?136:c.colors.findIndex(Boolean);if(i<0){ctx.fillStyle='#364e40';}else ctx.fillStyle='#'+c.colors[i].toString(16).padStart(6,'0');ctx.fillRect(left,top,Math.max(1,d),Math.max(1,d));}
-   else ctx.drawImage(tile(c,view.scale>=8),left,top,d,d);
+   else {ctx.fillStyle="#364e40";ctx.fillRect(left,top,d,d);ctx.drawImage(tile(c,view.scale>=8),left,top,d,d);}
   }
  },[visible,view,size,version]);
  useEffect(()=>{const el=cv.current,ctx=el?.getContext('2d');if(!el||!ctx)return;

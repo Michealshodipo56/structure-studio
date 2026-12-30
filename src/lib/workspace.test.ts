@@ -249,3 +249,31 @@ test("large-world indexing honors a cancellation signal",async()=>{
   const abort=new AbortController();
   await assert.rejects(()=>readWorld(asWorld(fixture()),()=>abort.abort(),true,abort.signal),{name:"AbortError"});
 });
+
+test("48,223 saved columns open as an index without decoding any surface; visible tiles and checkout read only requested coordinates",async()=>{
+  const {loadColumnSurface,releaseColumnSurface}=await import("./world");
+  const count=48223,source=new Map<string,Buffer>(),adds:Buffer[]=[];
+  for(let first=0,id=3;first<count;first+=1500,id++){
+    const entries:[Uint8Array,Uint8Array][]=[];
+    for(let i=first;i<Math.min(count,first+1500);i++)entries.push([cat(key(i%220,Math.floor(i/220),0),le64(257)),subchunk("minecraft:stone",0)]);
+    const data=table(entries,4);source.set(String(id).padStart(6,"0")+".ldb",data);
+    adds.push(cat(bytes(7,0),vari(id),vari(data.length),field(bytes(1)),field(bytes(2))));
+  }
+  source.set("CURRENT",Buffer.from("MANIFEST-000002\n"));
+  source.set("MANIFEST-000002",logRecord(cat(bytes(1),string("leveldb.BytewiseComparator"),bytes(2,99),...adds)));
+  let ranges=0;
+  const files=asWorld(source);
+  for(const [name,file] of files){const bytes=source.get(name)!;file.readRange=async(offset,length)=>{ranges++;return bytes.subarray(offset,offset+length)};}
+  const progress:string[]=[];
+  const start=performance.now(),world=await readWorld(files,m=>progress.push(m),true,undefined,true),dim=world.dimensions[0];
+  assert.equal(dim.columns.length,count);assert.equal(ranges,0);
+  assert(!progress.some(m=>m.startsWith("Mapping terrain")));assert(dim.columns.every(c=>c.surfaceState==="pending"&&c.colors.length===0));
+  console.log("48,223-column synthetic index opened in "+Math.round(performance.now()-start)+" ms");
+  const visible=dim.columns.find(c=>c.x===100&&c.z===100)!;
+  await loadColumnSurface(visible);
+  assert.equal(visible.topMax,15);assert.equal(visible.names?.[0],"minecraft:stone");assert.equal(ranges,1);
+  assert.equal(dim.columns.filter(c=>c.surfaceState==="ready").length,1);
+  const picked=await selectWorldStructure(dim,{minX:1600,maxX:1601,minZ:1600,maxZ:1601,minY:0,maxY:1});
+  assert.deepEqual(picked.size,[2,2,2]);assert.equal(picked.blocks.length,8);
+  releaseColumnSurface(visible);assert.equal(visible.surfaceState,"pending");assert.equal(visible.colors.length,0);
+});
