@@ -20,3 +20,12 @@ test('oversized checkout partitions only saved terrain into valid nonoverlapping
  const auto=selectionBounds(world,{x:-31,z:0},{x:-30,z:1},dim.bounds);
  assert.deepEqual([auto.minY,auto.maxY],[0,143]);
 });
+
+test('automatic selection preserves full stored building height even after its roof has loaded',async()=>{
+ const {refineSelectionBounds}=await import('./map-selection');
+ const records=[20,-4].map(y=>({x:0,z:0,y,dimension:0,data:new Uint8Array()}));
+ const tall:WorldDimension={...dim,bounds:{minX:0,maxX:15,minZ:0,maxZ:15,minY:-64,maxY:335},columns:[{x:0,z:0,records,heights:new Int16Array(256).fill(320),colors:new Uint32Array(256),topMin:320,topMax:320,surfaceState:"ready"}]};
+ const selected=selectionBounds(tall,{x:2,z:3},{x:8,z:9},tall.bounds);
+ assert.deepEqual([selected.minY,selected.maxY],[-64,335]);
+ assert.deepEqual(await refineSelectionBounds(tall,selected),selected);
+});
