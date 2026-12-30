@@ -24,11 +24,15 @@ function validate(files: LocalWorldFiles, roots: Set<string>) {
     throw new Error("This world’s database exceeds 160 MiB. Try a smaller copy of the world.");
   return files;
 }
+export type WorldPathFile = { path: string; file: File };
 export function folderFiles(entries: File[]): LocalWorldFiles {
+  return pathFiles(entries.map(file => ({file, path:file.webkitRelativePath || ""})));
+}
+export function pathFiles(entries: WorldPathFile[]): LocalWorldFiles {
   if (entries.length > MAX_ENTRIES) throw new Error("Folder contains too many files.");
   const files: LocalWorldFiles = new Map(), roots = new Set<string>();
-  for (const file of entries) {
-    const entry = relevant(file.webkitRelativePath || "");
+  for (const {file,path} of entries) {
+    const entry = relevant(path);
     if (!entry) continue;
     roots.add(entry.root);
     add(files, entry.name, {size: file.size, read: async () => new Uint8Array(await file.arrayBuffer())});

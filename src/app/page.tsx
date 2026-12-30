@@ -6,6 +6,8 @@ import Image from "next/image";
 import type {Bounds,World,WorldDimension} from "@/lib/world";
 import type {OutputFormat} from "@/lib/converter";
 import {nonAir,type Structure} from "@/lib/structure";
+import WorldImportDialog from "@/components/WorldImportDialog";
+import {getFolderPicker,prepareArchive,prepareDrop,preparePickedDirectory,type WorldImport} from "@/lib/world-import";
 import {selectionProblem,clippedWorldBounds} from "@/lib/map-selection";
 const Viewer=dynamic(()=>import("@/components/Viewer"),{ssr:false,loading:()=> <p className="viewer-loading">Preparing 3D preview…</p>});
 const WorldMap=dynamic(()=>import("@/components/WorldMap"),{ssr:false});
@@ -35,7 +37,9 @@ export default function Home(){
   const [worldPreview,setWorldPreview]=useState<Structure|null>(null);
   const [error,setError]=useState(""),[busy,setBusy]=useState(""),[notice,setNotice]=useState("");
   const [slice,setSlice]=useState<number|null>(null),[target,setTarget]=useState<OutputFormat>("bedrock");
-  const archive=useRef<HTMLInputElement>(null), folder=useRef<HTMLInputElement>(null), template=useRef<HTMLInputElement>(null);
+  const template=useRef<HTMLInputElement>(null);
+  const [importOpen,setImportOpen]=useState(false),[candidate,setCandidate]=useState<WorldImport|null>(null),[checking,setChecking]=useState(false),[importError,setImportError]=useState("");
+  const importLock=useRef(false);
   const generatedUrl=useRef<string|null>(null);
   const active=world?.dimensions.find(d=>d.id===dimension);
   const box=useMemo(()=>{
@@ -50,18 +54,31 @@ export default function Home(){
   function changeMode(next:Mode){setMode(next);setWorkspaceOpen(next==="world"?!!world:next==="view"?!!viewerFile:false);setError("");setNotice("");setSlice(null);}
   function closeWorkspace(){setWorkspaceOpen(false);setError("");setNotice("");requestAnimationFrame(()=>document.getElementById("studio")?.scrollIntoView({block:"start"}));}
   function selectDim(next:WorldDimension){setDimension(next.id);setCoords(stringBounds(initialBounds(next)));setWorldPreview(null);setPreviewBox(null);setCrop(null);setSelected(false);setStage("map");setSlice(null);setError("");}
-  async function importWorld(entries:File[], directory:boolean){
-    if(!entries.length||busy)return;
-    setBusy("Opening world…");setError("");setNotice("");
+  function openImport(){setImportOpen(true);setCandidate(null);setImportError("");}
+  function closeImport(){if(importLock.current)return;setImportOpen(false);setCandidate(null);setImportError("");}
+  async function prepareWorld(load:()=>Promise<WorldImport>){
+    if(importLock.current||busy)return;
+    importLock.current=true;setChecking(true);setImportError("");setCandidate(null);
+    try{setCandidate(await load());}
+    catch(e){if(!(e instanceof Error&&e.name==="AbortError"))setImportError(e instanceof Error?e.message:"This world could not be opened.");}
+    finally{setChecking(false);importLock.current=false;}
+  }
+  function browseFolder(){
+    const picker=getFolderPicker();
+    if(picker)void prepareWorld(async()=>preparePickedDirectory(await picker({mode:"read"})));
+  }
+  async function importWorld(){
+    if(!candidate||importLock.current||busy)return;
+    importLock.current=true;setBusy("Opening world…");setImportError("");setError("");setNotice("");
     try{
-      if(!directory&&!/\.(mcworld|zip)$/i.test(entries[0].name))throw new Error("Choose a Bedrock .mcworld or .zip archive");
-      const [{archiveFiles,folderFiles},{readWorld}]=await Promise.all([import("@/lib/world-files"),import("@/lib/world")]);
-      const parsed=await readWorld(directory?folderFiles(entries):await archiveFiles(entries[0]),setBusy);
-      setMode("world");setWorkspaceOpen(true);setWorld(parsed);setWorldName(directory ? (entries[0].webkitRelativePath.split("/")[0]||"Bedrock world") : entries[0].name);
+      const {readWorld}=await import("@/lib/world");
+      const parsed=await readWorld(candidate.files,setBusy);
+      setMode("world");setWorkspaceOpen(true);setWorld(parsed);setWorldName(candidate.name);
       selectDim(parsed.dimensions[0]);
+      setImportOpen(false);setCandidate(null);
       setNotice("World opened. Select a rectangle on the 2D map, then check out in 3D.");
-    }catch(e){setError(e instanceof Error?e.message:"This world could not be opened");}
-    finally{setBusy("");}
+    }catch(e){setImportError(e instanceof Error?e.message:"This world could not be opened");}
+    finally{setBusy("");importLock.current=false;}
   }
   async function importStructure(file:File){
     if(busy)return;
@@ -112,8 +129,7 @@ export default function Home(){
   function changeCoord(key:keyof Bounds,value:string){setCoords(c=>c?{...c,[key]:value}:c);setSelected(true);setWorldPreview(null);setPreviewBox(null);setCrop(null);setError("");setNotice("");}
   const [dragging,setDragging]=useState(false);
   function scrollStudio(){document.getElementById("studio")?.scrollIntoView({behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});}
-  function openTool(next:Mode){changeMode(next);if(next!=="world"||!world)requestAnimationFrame(scrollStudio);}
-  function dropFile(event:React.DragEvent<HTMLElement>){event.preventDefault();setDragging(false);if(busy)return;const file=event.dataTransfer.files[0];if(!file)return;if(mode==="world")void importWorld([file],false);else void importStructure(file);}
+  function dropFile(event:React.DragEvent<HTMLElement>){event.preventDefault();setDragging(false);if(busy)return;if(mode==="world"){openImport();void prepareWorld(()=>prepareDrop(event.dataTransfer));}else{const file=event.dataTransfer.files[0];if(file)void importStructure(file);}}
   const dropHandlers={onDragOver:(e:React.DragEvent<HTMLElement>)=>{e.preventDefault();if(!busy)setDragging(true);},onDragLeave:(e:React.DragEvent<HTMLElement>)=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDragging(false);},onDrop:dropFile};
   function onCoordinates(next:Bounds){setCoords(stringBounds(next));setSelected(true);setWorldPreview(null);setPreviewBox(null);setCrop(null);setSlice(null);setError("");setNotice("");}
   const renderPreview=(value:Structure,name:string,isWorld:boolean)=><div className="editor-3d" aria-label="Interactive 3D structure preview">
@@ -129,28 +145,27 @@ export default function Home(){
   </div>;
   return <main className={"shell"+(immersive?" immersive-shell":"")}>
     <div hidden={immersive} className="landing-top">
-    <header className="site-header"><a className="brand" href="#top" aria-label="Structure Studio home"><Image src="/studio-emblem.svg" width={48} height={48} alt=""/><span>Structure<span className="brand-accent">Studio</span><small>Minecraft creative toolkit</small></span></a><nav className="header-nav" aria-label="Main navigation"><a href="#top">Home</a><a href="#studio">Tools</a><a href="#workflow">How it works</a></nav><button className="header-cta" disabled={!!busy} onClick={()=>{openTool("world");archive.current?.click();}}>Open world <Icon kind="arrow"/></button></header>
+    <header className="site-header"><a className="brand" href="#top" aria-label="Structure Studio home"><Image src="/studio-emblem.svg" width={48} height={48} alt=""/><span>Structure<span className="brand-accent">Studio</span><small>Minecraft creative toolkit</small></span></a><nav className="header-nav" aria-label="Main navigation"><a href="#top">Home</a><a href="#studio">Tools</a><a href="#workflow">How it works</a></nav><button className="header-cta" disabled={!!busy} onClick={()=>{openImport();}}>Open world <Icon kind="arrow"/></button></header>
     <section className="hero" id="top"><div className="hero-copy"><div className="hero-kicker"><span className="pixel-dot"/> A toolkit for Minecraft builders</div>
       <h1>Build once.<br/><em>Explore again.</em></h1>
       <p>Bring your favorite builds beyond a single world. Explore Bedrock terrain, select the structures you love, and take them into your next adventure.</p>
-      <div className="hero-actions"><button className="button primary-launch" disabled={!!busy} onClick={()=>{openTool("world");archive.current?.click();}}>Open your world <Icon kind="arrow"/></button><button className="text-link" onClick={scrollStudio}>Explore the tools <span aria-hidden="true">↓</span></button></div><span className="privacy-line"><Icon kind="lock"/> Your files never leave your device.</span></div>
+      <div className="hero-actions"><button className="button primary-launch" disabled={!!busy} onClick={()=>{openImport();}}>Open your world <Icon kind="arrow"/></button><button className="text-link" onClick={scrollStudio}>Explore the tools <span aria-hidden="true">↓</span></button></div><span className="privacy-line"><Icon kind="lock"/> Your files never leave your device.</span></div>
       <div className="hero-scene" aria-hidden="true"><div className="scene-grid"/><div className="scene-sun"/><div className="voxel-cloud cloud-one"/><div className="voxel-cloud cloud-two"/><span className="scene-cube cube-one"/><span className="scene-cube cube-two"/><Image className="hero-island" src="/voxel-workshop.webp" alt="" width={1250} height={1070} unoptimized priority/><div className="scene-caption"><span className="caption-dot"/> <span><b>Overworld</b><small>Original voxel build</small></span><Icon kind="view"/></div></div>
     </section>
     <section className="studio-intro" id="studio"><div><span className="section-kicker"><span className="pixel-dot"/> Your workshop</span><h2>Craft your <em>next adventure.</em></h2></div><p>Three powerful tools, one workspace. Choose how you want to work with your worlds and builds.</p></section>
     <nav className="modules" aria-label="Studio tools">{MODES.map(([id,label,description])=><button type="button" key={id} className={id===mode?"active":""} aria-pressed={mode===id} disabled={!!busy} onClick={()=>changeMode(id)}><span className={"module-icon module-"+id}><Icon kind={id}/></span><span className="module-copy"><b>{label}</b><small>{description}</small></span><span className="module-arrow"><Icon kind="arrow"/></span></button>)}</nav>
     </div>
-    <input ref={archive} type="file" hidden accept=".mcworld,.zip,application/zip" onChange={e=>{const f=e.currentTarget.files?.[0];e.currentTarget.value="";if(f)void importWorld([f],false);}}/>
-    <input ref={folder} type="file" hidden multiple {...{webkitdirectory:""}} onChange={e=>{const fs=Array.from(e.currentTarget.files??[]);e.currentTarget.value="";void importWorld(fs,true);}}/>
+    <WorldImportDialog open={importOpen} candidate={candidate} checking={checking} importing={importOpen?busy:""} error={importError} onClose={closeImport} onArchive={file=>void prepareWorld(()=>prepareArchive(file))} onFolder={browseFolder} onDrop={data=>void prepareWorld(()=>prepareDrop(data))} onReset={()=>{setCandidate(null);setImportError("");}} onImport={()=>void importWorld()}/>
     <input ref={template} type="file" hidden accept=".mcstructure,.nbt,.json" onChange={e=>{const f=e.currentTarget.files?.[0];e.currentTarget.value="";if(f)void importStructure(f);}}/>
     {(busy||notice||error)&&<div className="status-tray">{busy&&<p className="notice" role="status">{busy}</p>}{notice&&<p className="notice" role="status">{notice}</p>}{error&&<p className="notice error" role="alert">{error}</p>}</div>}
-    {immersive&&<header className="editor-topbar"><button className="editor-back" aria-label="Back to Studio" disabled={!!busy} onClick={closeWorkspace}>← <span>Studio</span></button><div className="editor-name"><Image src="/studio-emblem.svg" width={30} height={30} alt=""/><span><b>{mode==="world"?worldName:filename}</b><small>{mode==="world"?(stage==="map"?"World Explorer · 2D":"World Explorer · checkout"):"Structure Viewer · 3D"}</small></span></div><div className="editor-header-tools">{mode==="world"&&world&&<label className="editor-dimension"><span>Dimension</span><select aria-label="Dimension" disabled={!!busy||stage==="preview"} value={dimension} onChange={e=>{const found=world.dimensions.find(d=>d.id===Number(e.target.value));if(found)selectDim(found);}}>{world.dimensions.map(d=><option key={d.id} value={d.id}>{dimensionName(d.id)}</option>)}</select></label>}{mode==="world"?<button disabled={!!busy} className="editor-secondary" onClick={()=>archive.current?.click()}>Open world</button>:<button disabled={!!busy} className="editor-secondary" onClick={()=>template.current?.click()}>Open file</button>}</div></header>}
-    {mode==="world"&&!immersive&&<section className={"upload"+(dragging?" dragging":"")} {...dropHandlers}><div className="upload-icon"><Icon kind="world"/></div><h2>{world?"Continue your world":"Open a Bedrock world"}</h2><p>{world?`Your current world (${worldName}) is still open locally. Resume it or import another world.`:"Drop a Minecraft Bedrock .mcworld or ZIP archive here, or open a world folder containing its db directory. On Android, choose the archive option if folder access is unavailable."}</p><div className="actions">{world&&<button className="button" disabled={!!busy} onClick={()=>setWorkspaceOpen(true)}>Resume world</button>}<button className="button" disabled={!!busy} onClick={()=>archive.current?.click()}><Icon kind="upload"/> Open .mcworld / ZIP</button><button className="outline" disabled={!!busy} onClick={()=>folder.current?.click()}><Icon kind="folder"/> Open world folder</button></div><small>Local processing · 96 MiB archive limit · Modern paletted terrain</small></section>}
+    {immersive&&<header className="editor-topbar"><button className="editor-back" aria-label="Back to Studio" disabled={!!busy} onClick={closeWorkspace}>← <span>Studio</span></button><div className="editor-name"><Image src="/studio-emblem.svg" width={30} height={30} alt=""/><span><b>{mode==="world"?worldName:filename}</b><small>{mode==="world"?(stage==="map"?"World Explorer · 2D":"World Explorer · checkout"):"Structure Viewer · 3D"}</small></span></div><div className="editor-header-tools">{mode==="world"&&world&&<label className="editor-dimension"><span>Dimension</span><select aria-label="Dimension" disabled={!!busy||stage==="preview"} value={dimension} onChange={e=>{const found=world.dimensions.find(d=>d.id===Number(e.target.value));if(found)selectDim(found);}}>{world.dimensions.map(d=><option key={d.id} value={d.id}>{dimensionName(d.id)}</option>)}</select></label>}{mode==="world"?<button disabled={!!busy} className="editor-secondary" onClick={openImport}>Open world</button>:<button disabled={!!busy} className="editor-secondary" onClick={()=>template.current?.click()}>Open file</button>}</div></header>}
+    {mode==="world"&&!immersive&&<section className={"upload"+(dragging?" dragging":"")} {...dropHandlers}><div className="upload-icon"><Icon kind="world"/></div><h2>{world?"Continue your world":"Open a Bedrock world"}</h2><p>{world?`Your current world (${worldName}) is still open locally. Resume it or import another world.`:"Drop a Bedrock world folder or .mcworld / ZIP archive here, or open the Studio import window. Your save stays on this device."}</p><div className="actions">{world&&<button className="button" disabled={!!busy} onClick={()=>setWorkspaceOpen(true)}>Resume world</button>}<button className="button" disabled={!!busy} onClick={openImport}><Icon kind="upload"/> Import world</button></div><small>Local processing · 96 MiB archive limit · Modern paletted terrain</small></section>}
     {immersive&&mode==="world"&&world&&active&&coords&&<section className="editor-frame"><div className="editor-map-view" hidden={stage!=="map"}>
       <WorldMap key={dimension} dimension={active} box={box??initialBounds(active)} selected={selected} onBox={onCoordinates} onClear={()=>{setSelected(false);setWorldPreview(null);setError("");}}>
         <button className="editor-secondary" aria-expanded={boundsOpen} onClick={()=>setBoundsOpen(x=>!x)}><Icon kind="settings"/> Bounds</button><button className="editor-primary" disabled={!!busy||!selected||!!problem} onClick={()=>void preview()}>Checkout <Icon kind="arrow"/></button>
       </WorldMap>
       <div className="selection-hud"><b>{selected&&selectedSize&&selectedSize.every(n=>n>0)?selectedSize.join(" × ")+" blocks":"No build selected"}</b><span>{selected&&problem?problem:"Select two opposite corners to frame a build."}</span></div>
-      {boundsOpen&&<aside className="bounds-panel"><div className="bounds-top"><h2>Selection bounds</h2><button aria-label="Close bounds" onClick={()=>setBoundsOpen(false)}>×</button></div><p>Coordinates are inclusive. You can set the Y limits before checkout, including the foundation.</p><div className="coords">{fields.map(([k,label])=><label className="field" key={k}>{label}<input type="text" inputMode="text" value={coords[k]} disabled={!!busy} onChange={e=>changeCoord(k,e.currentTarget.value)}/></label>)}</div><button className="editor-secondary" disabled={!!busy} onClick={()=>folder.current?.click()}>Open world folder</button>{world.warnings.map(w=><p className="warning" key={w}>{w}</p>)}</aside>}
+      {boundsOpen&&<aside className="bounds-panel"><div className="bounds-top"><h2>Selection bounds</h2><button aria-label="Close bounds" onClick={()=>setBoundsOpen(false)}>×</button></div><p>Coordinates are inclusive. You can set the Y limits before checkout, including the foundation.</p><div className="coords">{fields.map(([k,label])=><label className="field" key={k}>{label}<input type="text" inputMode="text" value={coords[k]} disabled={!!busy} onChange={e=>changeCoord(k,e.currentTarget.value)}/></label>)}</div><button className="editor-secondary" disabled={!!busy} onClick={openImport}>Open another world</button>{world.warnings.map(w=><p className="warning" key={w}>{w}</p>)}</aside>}
     </div>{stage==="preview"&&worldPreview&&renderPreview(worldPreview,safeStem(worldName)+"-selection",true)}</section>}
     {mode==="view"&&!immersive&&<section className={"upload"+(dragging?" dragging":"")} {...dropHandlers}><div className="upload-icon"><Icon kind="view"/></div><h2>Open a structure</h2><p>Open a Bedrock .mcstructure, a Structure Studio JSON archive, or a basic Java .nbt structure to rotate and inspect it in 3D.</p><div className="actions">{viewerFile&&<button className="button" disabled={!!busy} onClick={()=>setWorkspaceOpen(true)}>Resume 3D viewer</button>}<button className="button" disabled={!!busy} onClick={()=>template.current?.click()}>Select structure file</button></div></section>}
     {immersive&&mode==="view"&&viewerFile&&<section className="editor-frame">{renderPreview(viewerFile.structure,viewerFile.filename,false)}</section>}
