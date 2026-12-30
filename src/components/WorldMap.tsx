@@ -52,14 +52,14 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
    if(tiles.current.size>=80){const oldest=tiles.current.keys().next().value!;const prior=tiles.current.get(oldest)!;prior.canvas.width=prior.canvas.height=1;tiles.current.delete(oldest);}
   }else tiles.current.delete(key);
   tiles.current.set(key,page);
-  if(page.drawn.has(c))return {canvas:page.canvas,sx,sy,n};
+  if(page.drawn.has(c))return {canvas:page.canvas,x:gx*group*16,z:gz*group*16,span:group*16};
   const ctx=page.canvas.getContext('2d');
   if(ctx){const data=ctx.createImageData(n,n);for(let z=0;z<16;z++)for(let x=0;x<16;x++){const i=x*16+z,color=c.colors[i];if(!color)continue;const h=c.heights[i],neighbor=x&&z?c.heights[(x-1)*16+z-1]:h,relief=clamp(1+(h-(neighbor===-32768?h:neighbor))*.045,.70,1.2),name=c.names?.[i]??'';
    for(let pz=0;pz<pixels;pz++)for(let px=0;px<pixels;px++){const noise=(((Math.imul(x*pixels+px+37,73856093)^Math.imul(z*pixels+pz+11,19349663)^color)>>>0)%19)*.009;let shade=relief*(.93+noise);
     if(detail){if(/planks|wood/.test(name)&&pz%4===0)shade*=.74;else if(/brick/.test(name)&&(pz===0||px===(pz<4?0:4)||pz===4))shade*=.75;else if(/log|stem/.test(name)&&Math.floor(Math.max(Math.abs(px-3.5),Math.abs(pz-3.5)))%2===0)shade*=.82;if(px===0||pz===0)shade*=.95;}
     const at=((z*pixels+pz)*n+x*pixels+px)*4;data.data[at]=(color>>16&255)*shade;data.data[at+1]=(color>>8&255)*shade;data.data[at+2]=(color&255)*shade;data.data[at+3]=255;
    }}ctx.putImageData(data,sx,sy);page.drawn.add(c);}
-  return {canvas:page.canvas,sx,sy,n};
+  return {canvas:page.canvas,x:gx*group*16,z:gz*group*16,span:group*16};
  }
  function screen(p:MapPoint,v=view){return {x:(p.x-v.x)*v.scale+size.w/2,y:(p.z-v.z)*v.scale+size.h/2};}
  function coord(p:Point,v=liveView.current):MapPoint{return{x:clamp(Math.floor((p.x-size.w/2)/v.scale+v.x),b.minX,b.maxX),z:clamp(Math.floor((p.y-size.h/2)/v.scale+v.z),b.minZ,b.maxZ)};}
@@ -105,11 +105,15 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
    }
    if(overview.current.pages.length){for(const p of overview.current.pages){const {x:left,y:top}=screen({x:p.x*1024,z:p.z*1024}),span=1024*view.scale;if(left+span>=0&&top+span>=0&&left<=size.w&&top<=size.h)ctx.drawImage(p.canvas,left,top,span,span);}return;}
   }
+  const atlasDraws=new Map<HTMLCanvasElement,{x:number;z:number;span:number}>();
   for(const c of visible){const {x:left,y:top}=screen({x:c.x*16,z:c.z*16});
    if(c.surfaceState==="unreadable"||!c.colors.length){ctx.fillStyle=c.surfaceState==='unreadable'?'#825644':'#52694b';ctx.fillRect(Math.floor(left),Math.floor(top),Math.max(1,Math.ceil(d)),Math.max(1,Math.ceil(d)));continue;}
    if(view.scale<.38){const i=c.colors[136]?136:c.colors.findIndex(Boolean);if(i<0){ctx.fillStyle='#364e40';}else ctx.fillStyle='#'+c.colors[i].toString(16).padStart(6,'0');ctx.fillRect(left,top,Math.max(1,d),Math.max(1,d));}
-   else {ctx.fillStyle="#364e40";ctx.fillRect(left,top,d,d);const t=tile(c,view.scale>=8);ctx.drawImage(t.canvas,t.sx,t.sy,t.n,t.n,left,top,d,d);}
+   else {ctx.fillStyle="#364e40";ctx.fillRect(left,top,d,d);const t=tile(c,view.scale>=8);atlasDraws.set(t.canvas,t);}
   }
+  // Upload each source page only after its changed pixels are written, then
+  // composite it once instead of forcing a GPU flush for each individual chunk.
+  for(const [canvas,t] of atlasDraws){if(canvas.width===1)continue;const {x:left,y:top}=screen(t);const span=t.span*view.scale;ctx.drawImage(canvas,left,top,span,span);}
  },[visible,view,size,version,detailed]);
  useEffect(()=>{const el=cv.current,ctx=el?.getContext('2d');if(!el||!ctx)return;
   const dpr=Math.min(1.5,window.devicePixelRatio||1),w=Math.round(size.w*dpr),h=Math.round(size.h*dpr);if(el.width!==w||el.height!==h){el.width=w;el.height=h;}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,size.w,size.h);
