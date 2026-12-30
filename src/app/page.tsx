@@ -54,8 +54,11 @@ export default function Home(){
   const selectedSize=box ? [box.maxX-box.minX+1,box.maxY-box.minY+1,box.maxZ-box.minZ+1] : null;
   const problem=active?selectionProblem(box,active):null;
   const invalid=active?selectionProblem(box,active,true):null;
-  const part=useMemo(()=>crop&&sections[sectionIndex]?croppedSection(sections[sectionIndex],crop[0],crop[1]):null,[sections,sectionIndex,crop]);
-  const sectioned=!!(active&&previewBox&&selectionProblem(previewBox,active));
+  const croppedPreview=useMemo(()=>previewBox&&crop?{...previewBox,minY:crop[0],maxY:crop[1]}:null,[previewBox,crop]);
+  const sectioned=!!(active&&croppedPreview&&selectionProblem(croppedPreview,active));
+  // Cropping a tall selection may bring it back within native single-file size.
+  // In that case save the entire cropped build, not unnecessary vertical parts.
+  const part=useMemo(()=>croppedPreview&&!sectioned?croppedPreview:crop&&sections[sectionIndex]?croppedSection(sections[sectionIndex],crop[0],crop[1]):null,[sections,sectionIndex,crop,croppedPreview,sectioned]);
   const canSaveFolder=typeof window!=="undefined"&&typeof (window as unknown as {showDirectoryPicker?:unknown}).showDirectoryPicker==="function";
   const immersive=workspaceOpen&&((mode==="world"&&!!world&&!!active&&!!coords)||(mode==="view"&&!!viewerFile));
   useEffect(()=>{if(immersive){window.scrollTo(0,0);}} ,[immersive]);
