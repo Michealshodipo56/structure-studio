@@ -6,7 +6,7 @@ Open a supported Minecraft Bedrock world on your device, find a build on a top-d
 
 ## Explore and extract
 
-1. Choose **World Explorer** → **Open .mcworld / ZIP**. A Bedrock world folder containing its `db` directory also works on browsers that support directory selection. On Android, the archive picker is the fallback.
+1. Choose **World Explorer** → **Import world**. The Studio import dialog accepts a dragged Bedrock world folder containing its `db` directory, or a .mcworld / ZIP archive. Where supported, **Browse folder** requests read-only directory access from the browser; native permissions cannot be restyled. Review the name and database size, then choose **Open world**. On mobile, use the archive picker. No files are uploaded to a server.
 2. Import opens a dedicated 2D overhead map. Choose the dimension, use **Pan** or two-finger pinch / mouse wheel to navigate, and **Fit** to recenter. Choose **Select**, drag a rectangle or tap two opposing corners. Drag any corner handle to refine the rectangle; **Bounds** provides exact X, Z and inclusive Y coordinates and folder re-import.
 3. Click **Checkout** to move from the 2D map to an independent 3D scene. Orbit, zoom and pan, then adjust top and bottom within the original extracted height range using the height controls. Return to **2D map** to expand the selection or edit exact Y bounds.
 4. **Save .mcstructure** re-extracts the cropped world bounds and reopens the exported file to check dimensions before downloading. The 2D selection is retained when returning to the map. Live Minecraft import depends on your game version and platform.
