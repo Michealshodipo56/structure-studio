@@ -5,7 +5,7 @@ import { indexOf, isAir, type BlockState, type Structure } from "./structure";
 export type Bounds = { minX:number; maxX:number; minZ:number; maxZ:number; minY:number; maxY:number };
 export type PaletteBlock = { name:string; states:BlockState; raw:NbtCompound };
 type Storage = { indices:Uint16Array; palette:PaletteBlock[] };
-export type Column = {x:number; z:number; records: TerrainSubchunk[]; heights:Int16Array; colors:Uint32Array; topMin:number; topMax:number};
+export type Column = {x:number; z:number; records: TerrainSubchunk[]; heights:Int16Array; colors:Uint32Array; topMin:number; topMax:number; surfaceState?:"pending"|"ready"|"unreadable"; names?:string[]};
 export type WorldDimension = { id:number; bounds:Bounds; columns:Column[]; rejected:number; blockEntities:TerrainEntity[] };
 export type World = { dimensions:WorldDimension[]; warnings:string[] };
 const NO_SURFACE = -32768;
@@ -56,7 +56,41 @@ export function unpackSubchunk(chunk: SubchunkRecord): Storage[] {
 export {blockColor as mapColor} from "./block-appearance";
 import {blockColor as mapColor} from "./block-appearance";
 const min = Math.min, max = Math.max;
-export async function readWorld(files: LocalWorldFiles, progress?: (message:string)=>void,lazy=false,signal?:AbortSignal): Promise<World> {
+// Surface decoding is independent of the database index. Arrays are allocated only
+// when a column actually enters the visible tile queue, not for the entire save.
+const surfaceJobs=new WeakMap<Column,Promise<void>>();
+export function loadColumnSurface(column:Column):Promise<void>{
+  if(column.surfaceState==="ready"||column.surfaceState==="unreadable")return Promise.resolve();
+  const current=surfaceJobs.get(column);if(current)return current;
+  const job=(async()=>{
+    const heights=new Int16Array(256).fill(NO_SURFACE),colors=new Uint32Array(256),names=new Array<string>(256);
+    let remaining=256,valid=0,topMin=Infinity,topMax=-Infinity;
+    for(const r of column.records){
+      if(!remaining)break;
+      try{
+        const layers=unpackSubchunk(await loadTerrain(r));valid++;
+        const palettes=layers.map(l=>l.palette.map(state=>isAir(state.name)?0:mapColor(state.name)));
+        for(let p=0;p<256;p++){
+          if(heights[p]!==NO_SURFACE)continue;
+          for(let y=15;y>=0;y--){
+            const i=p*16+y,l=palettes[0]?.[layers[0].indices[i]]?0:1;
+            const color=layers[l]&&palettes[l][layers[l].indices[i]];
+            if(!color)continue;
+            const h=r.y*16+y;colors[p]=color;heights[p]=h;names[p]=layers[l].palette[layers[l].indices[i]].name;
+            topMin=min(topMin,h);topMax=max(topMax,h);remaining--;break;
+          }
+        }
+      }catch{/* Keep unreadable records indexed; checkout reports missing data. */}
+    }
+    Object.assign(column,{heights,colors,names,topMin,topMax,surfaceState:valid?"ready":"unreadable"});
+  })().finally(()=>surfaceJobs.delete(column));
+  surfaceJobs.set(column,job);return job;
+}
+export function releaseColumnSurface(column:Column){
+  if(surfaceJobs.has(column)||column.surfaceState!=="ready")return;
+  Object.assign(column,{heights:new Int16Array(0),colors:new Uint32Array(0),names:undefined,topMin:Infinity,topMax:-Infinity,surfaceState:"pending"});
+}
+export async function readWorld(files: LocalWorldFiles, progress?: (message:string)=>void,lazy=false,signal?:AbortSignal,progressive=false): Promise<World> {
   const {subchunks:records,blockEntities}=await readTerrainDb(files,progress,lazy,signal), groups = new Map<number,Map<string,TerrainSubchunk[]>>();
   let columnCount=0;
   for (const record of records) {
@@ -69,48 +103,32 @@ export async function readWorld(files: LocalWorldFiles, progress?: (message:stri
   const dimensions: WorldDimension[] = [], warnings: string[] = [];
   for (const [id,group] of groups) {
     const dim: WorldDimension = {id,columns:[],rejected:0,blockEntities:blockEntities.filter(b=>b.dimension===id),bounds:{minX:Infinity,maxX:-Infinity,minZ:Infinity,maxZ:-Infinity,minY:Infinity,maxY:-Infinity}};
-    let visited = 0;
+    let visited=0;
     for (const items of group.values()) {
       signal?.throwIfAborted();
-      if (++visited % 20 === 0) { progress?.("Mapping terrain " + visited + " / " + group.size); await new Promise(resolve => setTimeout(resolve,0)); signal?.throwIfAborted(); }
+      // Only the old eager path decodes all surfaces. Interactive imports return the index.
+      if(++visited%(progressive?4096:20)===0){progress?.((progressive?"Indexing chunk locations ":"Mapping terrain ")+visited+" / "+group.size);await new Promise(resolve=>setTimeout(resolve,0));}
       items.sort((a,b)=>b.y-a.y);
-      const {x,z}=items[0];
-      const column: Column = {x,z,records:[],heights:new Int16Array(256),colors:new Uint32Array(256),topMin:Infinity,topMax:-Infinity};
-      column.heights.fill(NO_SURFACE);
-      const b=dim.bounds; let unfilled = 256;
-      for (const r of items) {
-        try {
-          // Once the full surface is known, keep the deeper slabs as references; validate on extraction.
-          if(lazy&&!unfilled&&terrainIsDeferred(r.data)){column.records.push(r);b.minY=min(b.minY,r.y*16);b.maxY=max(b.maxY,r.y*16+15);continue;}
-          const layers = unpackSubchunk(await loadTerrain(r));
-          column.records.push(r); b.minY=min(b.minY,r.y*16); b.maxY=max(b.maxY,r.y*16+15);
-          if (!unfilled) continue;
-          const palettes = layers.map(l=>l.palette.map(state=>isAir(state.name) ? 0 : mapColor(state.name)));
-          for (let p=0;p<256;p++) {
-            if (column.heights[p] !== NO_SURFACE) continue;
-            for (let y=15;y>=0;y--) {
-              const index=p*16+y;
-              const color=(layers[0] && palettes[0][layers[0].indices[index]]) || (layers[1] && palettes[1][layers[1].indices[index]]);
-              if (!color) continue;
-              const surface=r.y*16+y;
-              column.colors[p]=color; column.heights[p]=surface;
-              column.topMin=min(column.topMin,surface); column.topMax=max(column.topMax,surface);
-              unfilled--; break;
-            }
-          }
-        } catch { dim.rejected++; }
+      const {x,z}=items[0],b=dim.bounds;
+      const column:Column={x,z,records:items,heights:new Int16Array(0),colors:new Uint32Array(0),topMin:Infinity,topMax:-Infinity,surfaceState:"pending"};
+      if(!progressive){
+        // Preserve eager validation on the legacy/test path.
+        const readable:TerrainSubchunk[]=[];
+        for(const r of items){try{if(!lazy)unpackSubchunk(await loadTerrain(r));readable.push(r);}catch{dim.rejected++;}}
+        column.records=readable;if(!readable.length)continue;
+        await loadColumnSurface(column);
+        if(column.surfaceState==="unreadable"){dim.rejected++;continue;}
       }
-      if (!column.records.length) continue;
-      b.minX=min(b.minX,x*16); b.maxX=max(b.maxX,x*16+15);
-      b.minZ=min(b.minZ,z*16); b.maxZ=max(b.maxZ,z*16+15);
+      for(const r of column.records){b.minY=min(b.minY,r.y*16);b.maxY=max(b.maxY,r.y*16+15);}
+      b.minX=min(b.minX,x*16);b.maxX=max(b.maxX,x*16+15);b.minZ=min(b.minZ,z*16);b.maxZ=max(b.maxZ,z*16+15);
       dim.columns.push(column);
     }
-    if (dim.rejected) warnings.push("Dimension " + id + " contains " + dim.rejected + " unsupported or malformed subchunks; exports do not fill missing positions.");
-    if (dim.columns.length) dimensions.push(dim);
+    if (dim.rejected) warnings.push("Dimension "+id+" contains unreadable terrain; exports do not fill missing positions.");
+    if(dim.columns.length)dimensions.push(dim);
   }
   signal?.throwIfAborted();
-  if(lazy){clearTerrainCache(records);warnings.push("Large-world mode indexes local files and reads selected lower layers on demand. Keep the original save unchanged while working.");}
-  if (!dimensions.length) throw new Error("Terrain was found, but it uses unsupported subchunk encodings or is corrupt.");
+  if(lazy){clearTerrainCache(records);warnings.push("Terrain is read locally on demand. Dark areas have no saved terrain in this world; unsaved procedural terrain is not generated. Keep the original save unchanged while working.");}
+  if(!dimensions.length)throw new Error("Terrain was found, but it uses unsupported subchunk encodings or is corrupt.");
   return {dimensions:dimensions.sort((a,b)=>a.id-b.id),warnings};
 }
 /** Bounds are inclusive in world coordinates; absent data is never silently turned into air. */

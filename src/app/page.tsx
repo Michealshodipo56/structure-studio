@@ -72,7 +72,7 @@ export default function Home(){
     const controller=new AbortController();importAbort.current=controller;importLock.current=true;setBusy("Opening world…");setImportError("");setError("");setNotice("");
     try{
       const {readWorld}=await import("@/lib/world");
-      const parsed=await readWorld(candidate.files,setBusy,true,controller.signal);
+      const parsed=await readWorld(candidate.files,setBusy,true,controller.signal,true);
       controller.signal.throwIfAborted();
       setMode("world");setWorkspaceOpen(true);setWorld(parsed);setWorldName(candidate.name);
       selectDim(parsed.dimensions[0]);
