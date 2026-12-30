@@ -2,7 +2,7 @@
 // coarsen cells to fit memory. Every occupied overview cell comes from saved data.
 import {loadTerrain,type TerrainSubchunk} from "./leveldb";
 import {selectionProblem} from "./map-selection";
-import {MAX_SELECTION,unpackSubchunk,type Bounds,type WorldDimension} from "./world";
+import {MAX_SELECTION,unpackSubchunk,type Bounds,type WorldDimension,type Column as ColumnLike} from "./world";
 import {isAir,type BlockState,type Structure} from "./structure";
 import {blockColor} from "./block-appearance";
 
@@ -73,7 +73,9 @@ const yieldBrowser=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
 export async function readPreviewGrid(dim:WorldDimension,box:Bounds,signal?:AbortSignal,progress?:(done:number,total:number)=>void,minStep=1,onPartial?:(grid:PreviewGrid)=>void):Promise<PreviewGrid>{
  const issue=selectionProblem(box,dim,true);if(issue)throw new Error(issue);
  const size=sizeOf(box),g=gridFor(size,minStep), records:TerrainSubchunk[]=[];
+ let indexed=0;
  for(const col of dim.columns){
+  signal?.throwIfAborted();if(++indexed%2048===0)await yieldBrowser();
   if(col.x*16>box.maxX||col.x*16+15<box.minX||col.z*16>box.maxZ||col.z*16+15<box.minZ)continue;
   for(const r of col.records)if(r.y*16<=box.maxY&&r.y*16+15>=box.minY)records.push(r);
  }
@@ -129,13 +131,16 @@ export async function structurePreviewGrid(structure:Structure,low:number,high:n
 }
 /** Native exports use exact saved positions, independent of preview resolution.
  * Build an export plan from saved slabs; no arbitrary count cutoff. */
-export function regionExportSections(dim:WorldDimension,box:Bounds):Bounds[]{
+export async function regionExportSections(dim:WorldDimension,box:Bounds,signal?:AbortSignal,progress?:(done:number,total:number)=>void):Promise<Bounds[]>{
  const issue=selectionProblem(box,dim,true);if(issue)throw new Error(issue);
  const [w,h,d]=sizeOf(box),parts=new Map<string,Bounds>();
  const overlaps=(c:{x:number;z:number})=>c.x*16<=box.maxX&&c.x*16+15>=box.minX&&c.z*16<=box.maxZ&&c.z*16+15>=box.minZ;
- const saved=dim.columns.filter(overlaps);
+ const saved:ColumnLike[]=[];let scanned=0;
+ for(const c of dim.columns){signal?.throwIfAborted();if(overlaps(c))saved.push(c);if(++scanned%1024===0){progress?.(scanned,dim.columns.length);await yieldBrowser();}}
  if(w<=64&&h<=256&&d<=64&&w*h*d<=MAX_SELECTION)return saved.some(c=>c.records.some(r=>r.y*16<=box.maxY&&r.y*16+15>=box.minY))?[box]:[];
+ let completed=0;
  for(const c of saved){
+  signal?.throwIfAborted();if(++completed%128===0){progress?.(completed,saved.length);await yieldBrowser();}
   const left=Math.max(box.minX,c.x*16),right=Math.min(box.maxX,c.x*16+15),front=Math.max(box.minZ,c.z*16),back=Math.min(box.maxZ,c.z*16+15);
   for(const r of c.records){
    const bottom=Math.max(box.minY,r.y*16),top=Math.min(box.maxY,r.y*16+15);if(bottom>top)continue;
@@ -148,6 +153,7 @@ export function regionExportSections(dim:WorldDimension,box:Bounds):Bounds[]{
      }
   }
  }
+ signal?.throwIfAborted();progress?.(saved.length,saved.length);
  return [...parts.values()].sort((a,b)=>a.minX-b.minX||a.minZ-b.minZ||a.minY-b.minY);
 }
 export function croppedSection(section:Bounds,low:number,high:number):Bounds|null{

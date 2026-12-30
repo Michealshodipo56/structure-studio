@@ -21,7 +21,7 @@ test("whole region wider than native export opens at actual block resolution",as
  const mesh=await buildPreviewMesh(grid);
  assert(mesh.faces<25);assert(mesh.parts.length>1);
  // Native export splits only the output, preserving original coordinates.
- const parts=regionExportSections(dim,bounds);
+ const parts=await regionExportSections(dim,bounds);
  assert.deepEqual(parts.map(b=>[b.minX,b.maxX]),[[0,63],[64,79]]);
  assert.deepEqual(croppedSection(parts[1],2,5),{...parts[1],minY:2,maxY:5});
 });
@@ -36,7 +36,7 @@ test("vast sparse region chooses bounded overview resolution without inventing t
  assert.equal(grid.values[center],0);
  const mesh=await buildPreviewMesh(grid);assert(mesh.faces>0);
  assert.equal(mesh.step,previewStep(grid.size));
- const parts=regionExportSections(dim,bounds);assert.equal(parts.length,2);
+ const parts=await regionExportSections(dim,bounds);assert.equal(parts.length,2);
 });
 test("greedy mesh removes shared faces including cross-tile neighbors",async()=>{
  const s:Structure={format:"mcstructure",size:[17,1,1],warnings:[],blocks:Array.from({length:17},(_,x)=>({x,y:0,z:0,layer:0,name:"minecraft:stone",states:{}}))};

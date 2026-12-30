@@ -38,6 +38,7 @@ export default function Home(){
   const [previewBox,setPreviewBox]=useState<Bounds|null>(null),[crop,setCrop]=useState<readonly [number,number]|null>(null),[cameraKey,setCameraKey]=useState(0),[grid,setGrid]=useState(true);
   const [sections,setSections]=useState<Bounds[]>([]),[sectionIndex,setSectionIndex]=useState(0),[detailPart,setDetailPart]=useState(false);
   const manualBounds=useRef(false);
+  const [planStatus,setPlanStatus]=useState(""),[planError,setPlanError]=useState("");
   const [error,setError]=useState(""),[busy,setBusy]=useState(""),[notice,setNotice]=useState("");
   const [slice,setSlice]=useState<number|null>(null),[target,setTarget]=useState<OutputFormat>("bedrock");
   const template=useRef<HTMLInputElement>(null);
@@ -58,6 +59,14 @@ export default function Home(){
   const canSaveFolder=typeof window!=="undefined"&&typeof (window as unknown as {showDirectoryPicker?:unknown}).showDirectoryPicker==="function";
   const immersive=workspaceOpen&&((mode==="world"&&!!world&&!!active&&!!coords)||(mode==="view"&&!!viewerFile));
   useEffect(()=>{if(immersive){window.scrollTo(0,0);}} ,[immersive]);
+  useEffect(()=>{
+    if(stage!=="preview"||!active||!previewBox)return;
+    const controller=new AbortController();setPlanStatus("Preparing exact export layout…");setPlanError("");setSections([]);setSectionIndex(0);
+    void regionExportSections(active,previewBox,controller.signal,(done,total)=>{if(!controller.signal.aborted)setPlanStatus("Preparing export layout · "+done.toLocaleString()+" / "+total.toLocaleString());}).then(parts=>{
+      if(controller.signal.aborted)return;setSections(parts);setPlanStatus("");if(!parts.length)setPlanError("No stored data in the selected export range.");
+    }).catch(e=>{if(!controller.signal.aborted){setPlanStatus("");setPlanError(e instanceof Error?e.message:"Export layout unavailable");}});
+    return()=>controller.abort();
+  },[active,previewBox,stage]);
   useEffect(()=>()=>{if(generatedUrl.current)URL.revokeObjectURL(generatedUrl.current);},[]);
   function changeMode(next:Mode){setMode(next);setWorkspaceOpen(next==="world"?!!world:next==="view"?!!viewerFile:false);setError("");setNotice("");setSlice(null);}
   function closeWorkspace(){setWorkspaceOpen(false);setError("");setNotice("");requestAnimationFrame(()=>document.getElementById("studio")?.scrollIntoView({block:"start"}));}
@@ -106,9 +115,8 @@ export default function Home(){
     setError("");setNotice("");setBusy("Preparing full selection…");
     try{
       const chosen=manualBounds.current?box:await refineSelectionBounds(active,box);
-      const pieces=regionExportSections(active,chosen);
-      if(!pieces.length)throw new Error("No saved terrain in this selection. Select a saved area.");
-      setCoords(stringBounds(chosen));setSections(pieces);setSectionIndex(0);setDetailPart(false);setBoundsOpen(false);
+      if(!active.columns.some(c=>c.x*16<=chosen.maxX&&c.x*16+15>=chosen.minX&&c.z*16<=chosen.maxZ&&c.z*16+15>=chosen.minZ&&c.records.some(r=>r.y*16<=chosen.maxY&&r.y*16+15>=chosen.minY)))throw new Error("No saved terrain in this selection. Select a saved area.");
+      setCoords(stringBounds(chosen));setSections([]);setSectionIndex(0);setDetailPart(false);setBoundsOpen(false);
       setPreviewBox({...chosen});setCrop([chosen.minY,chosen.maxY]);setStage("preview");setCameraKey(k=>k+1);setSlice(null);
       setNotice("Whole selection opened. The 3D renderer adapts detail as needed; native exports preserve actual blocks.");
     }catch(e){setError(e instanceof Error?e.message:"This selection could not be previewed");}
@@ -199,7 +207,8 @@ export default function Home(){
       {isWorld&&crop&&previewBox?<><div className="height-control"><div className="height-title"><span>Top</span><b>Y {crop[1]}</b></div><div className="height-buttons"><button aria-label="Decrease top" disabled={crop[1]<=crop[0]||!!busy} onClick={()=>adjustCrop("top",crop[1]-1)}>−</button><input aria-label="Top height" type="range" min={crop[0]} max={previewBox.maxY} value={crop[1]} disabled={!!busy} onChange={e=>adjustCrop("top",Number(e.target.value))}/><button aria-label="Increase top" disabled={crop[1]>=previewBox.maxY||!!busy} onClick={()=>adjustCrop("top",crop[1]+1)}>+</button></div></div>
         <div className="height-interval" aria-label="Selected vertical interval"><div className="height-column"><span style={{bottom:`${(crop[0]-previewBox.minY)/sz[1]*100}%`,height:`${(crop[1]-crop[0]+1)/sz[1]*100}%`}}/></div><div><b>{crop[1]-crop[0]+1}</b><small>blocks high</small></div></div>
         <div className="height-control"><div className="height-title"><span>Bottom</span><b>Y {crop[0]}</b></div><div className="height-buttons"><button aria-label="Decrease bottom" disabled={crop[0]<=previewBox.minY||!!busy} onClick={()=>adjustCrop("bottom",crop[0]-1)}>−</button><input aria-label="Bottom height" type="range" min={previewBox.minY} max={crop[1]} value={crop[0]} disabled={!!busy} onChange={e=>adjustCrop("bottom",Number(e.target.value))}/><button aria-label="Increase bottom" disabled={crop[0]>=crop[1]||!!busy} onClick={()=>adjustCrop("bottom",crop[0]+1)}>+</button></div></div><button className="editor-text-button" onClick={()=>setCrop([previewBox.minY,previewBox.maxY])}>Reset full height</button><p className="note">Only these height layers will be saved. To expand beyond this selection, return to the 2D map and edit Y coordinates.</p></>:<><div className="preview-stat"><span>Non-air entries</span><b>{nonAir(value!.blocks).toLocaleString()}</b></div>{value?.origin&&<div className="preview-stat"><span>World origin</span><b>{value!.origin!.join(", ")}</b></div>}<label className="field">Vertical slice<select value={slice??"all"} onChange={e=>setSlice(e.target.value==="all"?null:Number(e.target.value))}><option value="all">All layers</option>{Array.from({length:Math.min(value!.size[1],2048)},(_,i)=><option key={i} value={i}>Y = {i+(value?.origin?.[1]??0)}</option>)}</select></label></>}
-      {isWorld&&sectioned&&<div className="region-parts"><h3>Exact native export</h3><p>Whole selection stays in the 3D view. Minecraft's native-size export uses {sections.length.toLocaleString()} {sections.length===1?"part":"parts"} with their saved coordinates.</p><label className="field">Part number<input aria-label="Export part number" type="number" min={1} max={sections.length} value={sectionIndex+1} disabled={!!busy} onChange={e=>{const n=Number(e.target.value);if(Number.isSafeInteger(n)&&n>=1&&n<=sections.length){setSectionIndex(n-1);if(detailPart)setCameraKey(k=>k+1);}}}/></label>
+      {isWorld&&(planStatus||planError)&&<p className="note" role="status">{planError||planStatus}</p>}
+      {isWorld&&sectioned&&sections.length>0&&<div className="region-parts"><h3>Exact native export</h3><p>Whole selection stays in the 3D view. Minecraft's native-size export uses {sections.length.toLocaleString()} {sections.length===1?"part":"parts"} with their saved coordinates.</p><label className="field">Part number<input aria-label="Export part number" type="number" min={1} max={sections.length} value={sectionIndex+1} disabled={!!busy} onChange={e=>{const n=Number(e.target.value);if(Number.isSafeInteger(n)&&n>=1&&n<=sections.length){setSectionIndex(n-1);if(detailPart)setCameraKey(k=>k+1);}}}/></label>
         {part?<code>X {part.minX} · Y {part.minY} · Z {part.minZ}<br/>{part.maxX-part.minX+1} × {part.maxY-part.minY+1} × {part.maxZ-part.minZ+1}</code>:<p>Part is outside the current height crop.</p>}
         <button className="editor-secondary" disabled={!!busy||(!part&&!detailPart)} onClick={()=>{setDetailPart(d=>!d);setCameraKey(k=>k+1);}}>{detailPart?"Show entire selection":"Inspect this part closely"}</button>
         <button className="editor-secondary" disabled={!!busy} onClick={saveLayout}>Download layout manifest</button>
@@ -209,7 +218,7 @@ export default function Home(){
       </div>}
       <details className="preview-warnings"><summary>Format and export notes {value?.warnings.length? `(${value.warnings.length})`:""}</summary>{value?.warnings.map(w=><p key={w}>{w}</p>)}<p>Preview materials and some block shapes are approximate. Full saved block states, secondary layers and readable block entities remain in native exports; unstored terrain is not invented.</p></details>
     </aside>
-    <div className="preview-dock"><div className="preview-view-tools"><button onClick={()=>setCameraKey(k=>k+1)}>Reset view</button><button aria-pressed={grid} onClick={()=>setGrid(g=>!g)}>Grid</button></div>{isWorld?<><button className="editor-secondary" disabled={!!busy} onClick={backToMap}>← 2D map</button><button className="editor-primary" disabled={!!busy||!part} onClick={()=>void saveWorld()}><Icon kind="download"/> {sectioned?"Save part .mcstructure":"Save .mcstructure"}</button></>:<button className="editor-primary" disabled={!!busy} onClick={()=>{if(value)void download(value,"bedrock",name);}}>Download .mcstructure</button>}</div>
+    <div className="preview-dock"><div className="preview-view-tools"><button onClick={()=>setCameraKey(k=>k+1)}>Reset view</button><button aria-pressed={grid} onClick={()=>setGrid(g=>!g)}>Grid</button></div>{isWorld?<><button className="editor-secondary" disabled={!!busy} onClick={backToMap}>← 2D map</button><button className="editor-primary" disabled={!!busy||!part||!!planStatus} onClick={()=>void saveWorld()}><Icon kind="download"/> {sectioned?"Save part .mcstructure":"Save .mcstructure"}</button></>:<button className="editor-primary" disabled={!!busy} onClick={()=>{if(value)void download(value,"bedrock",name);}}>Download .mcstructure</button>}</div>
   </div>;};
   return <main className={"shell"+(immersive?" immersive-shell":"")}>
     <div hidden={immersive} className="landing-top">
