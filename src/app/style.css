@@ -46,3 +46,10 @@
 .immersive-map .map-terrain-layer{pointer-events:none}
 .section-chooser{z-index:6}
 .section-chooser .editor-primary{width:100%;margin-top:10px}
+.map-generation-help{pointer-events:auto;margin-top:7px;padding-top:6px;border-top:1px solid #567054;max-width:240px;font-size:11px;color:#d3dfc9}
+.map-generation-help summary{cursor:pointer;color:#f4f6ef;font-weight:650}
+.map-generation-help p{margin:7px 0;line-height:1.4}
+.map-generation-help a{color:#d6eda7;text-decoration:underline}
+.map-generation-help code{display:block;overflow-wrap:anywhere;padding:6px;margin:4px 0;background:#15271e;border-radius:4px;font-size:10px}
+.map-generation-help button{margin:4px 0;padding:5px 8px;font-size:11px}
+.map-generation-help small{display:block;font-size:10px}
