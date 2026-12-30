@@ -39,7 +39,7 @@ export default function Home(){
   const [slice,setSlice]=useState<number|null>(null),[target,setTarget]=useState<OutputFormat>("bedrock");
   const template=useRef<HTMLInputElement>(null);
   const [importOpen,setImportOpen]=useState(false),[candidate,setCandidate]=useState<WorldImport|null>(null),[checking,setChecking]=useState(false),[importError,setImportError]=useState("");
-  const importLock=useRef(false);
+  const importLock=useRef(false),importAbort=useRef<AbortController|null>(null);
   const generatedUrl=useRef<string|null>(null);
   const active=world?.dimensions.find(d=>d.id===dimension);
   const box=useMemo(()=>{
@@ -55,7 +55,7 @@ export default function Home(){
   function closeWorkspace(){setWorkspaceOpen(false);setError("");setNotice("");requestAnimationFrame(()=>document.getElementById("studio")?.scrollIntoView({block:"start"}));}
   function selectDim(next:WorldDimension){setDimension(next.id);setCoords(stringBounds(initialBounds(next)));setWorldPreview(null);setPreviewBox(null);setCrop(null);setSelected(false);setStage("map");setSlice(null);setError("");}
   function openImport(){setImportOpen(true);setCandidate(null);setImportError("");}
-  function closeImport(){if(importLock.current)return;setImportOpen(false);setCandidate(null);setImportError("");}
+  function closeImport(){if(importAbort.current){importAbort.current.abort();setImportOpen(false);setCandidate(null);return;}if(importLock.current)return;setImportOpen(false);setCandidate(null);setImportError("");}
   async function prepareWorld(load:()=>Promise<WorldImport>){
     if(importLock.current||busy)return;
     importLock.current=true;setChecking(true);setImportError("");setCandidate(null);
@@ -69,16 +69,17 @@ export default function Home(){
   }
   async function importWorld(){
     if(!candidate||importLock.current||busy)return;
-    importLock.current=true;setBusy("Opening world…");setImportError("");setError("");setNotice("");
+    const controller=new AbortController();importAbort.current=controller;importLock.current=true;setBusy("Opening world…");setImportError("");setError("");setNotice("");
     try{
       const {readWorld}=await import("@/lib/world");
-      const parsed=await readWorld(candidate.files,setBusy);
+      const parsed=await readWorld(candidate.files,setBusy,true,controller.signal);
+      controller.signal.throwIfAborted();
       setMode("world");setWorkspaceOpen(true);setWorld(parsed);setWorldName(candidate.name);
       selectDim(parsed.dimensions[0]);
       setImportOpen(false);setCandidate(null);
       setNotice("World opened. Select a rectangle on the 2D map, then check out in 3D.");
-    }catch(e){setImportError(e instanceof Error?e.message:"This world could not be opened");}
-    finally{setBusy("");importLock.current=false;}
+    }catch(e){if(!controller.signal.aborted)setImportError(e instanceof Error?e.message:"This world could not be opened");}
+    finally{setBusy("");importAbort.current=null;importLock.current=false;}
   }
   async function importStructure(file:File){
     if(busy)return;
@@ -96,8 +97,8 @@ export default function Home(){
     if(!box||!selected||problem){setError(problem??"Select a build on the map first.");return;}
     setError("");setWorldPreview(null);setNotice("");setBusy("Preparing selection…");
     try{
-      const {selectStructure}=await import("@/lib/world");
-      const result=selectStructure(active,box);
+      const {selectWorldStructure}=await import("@/lib/world");
+      const result=await selectWorldStructure(active,box);
       setWorldPreview(result);setPreviewBox({...box});setCrop([box.minY,box.maxY]);setStage("preview");setCameraKey(k=>k+1);setSlice(null);setNotice("Selection ready. Adjust height if needed, then save your structure.");
     }catch(e){setError(e instanceof Error?e.message:"This selection could not be previewed");}
     finally{setBusy("");}
@@ -122,7 +123,7 @@ export default function Home(){
   async function saveWorld(){
     if(!active||!previewBox||!crop||busy)return;
     setBusy("Preparing selected layers…");setError("");setNotice("");
-    try{const {selectStructure}=await import("@/lib/world");const cropped=selectStructure(active,clippedWorldBounds(previewBox,crop[0],crop[1]));await download(cropped,"bedrock",safeStem(worldName)+"-selection");}catch(e){setError(e instanceof Error?e.message:"Selection could not be saved.");}finally{setBusy("");}
+    try{const {selectWorldStructure}=await import("@/lib/world");const cropped=await selectWorldStructure(active,clippedWorldBounds(previewBox,crop[0],crop[1]));await download(cropped,"bedrock",safeStem(worldName)+"-selection");}catch(e){setError(e instanceof Error?e.message:"Selection could not be saved.");}finally{setBusy("");}
   }
   function adjustCrop(which:"bottom"|"top",value:number){if(!crop||!previewBox)return;const low=which==="bottom"?Math.max(previewBox.minY,Math.min(crop[1],value)):crop[0];const high=which==="top"?Math.min(previewBox.maxY,Math.max(crop[0],value)):crop[1];setCrop([low,high]);setNotice("");}
   function backToMap(){setStage("map");setError("");setNotice("");}
@@ -159,7 +160,7 @@ export default function Home(){
     <input ref={template} type="file" hidden accept=".mcstructure,.nbt,.json" onChange={e=>{const f=e.currentTarget.files?.[0];e.currentTarget.value="";if(f)void importStructure(f);}}/>
     {(busy||notice||error)&&<div className="status-tray">{busy&&<p className="notice" role="status">{busy}</p>}{notice&&<p className="notice" role="status">{notice}</p>}{error&&<p className="notice error" role="alert">{error}</p>}</div>}
     {immersive&&<header className="editor-topbar"><button className="editor-back" aria-label="Back to Studio" disabled={!!busy} onClick={closeWorkspace}>← <span>Studio</span></button><div className="editor-name"><Image src="/studio-emblem.svg" width={30} height={30} alt=""/><span><b>{mode==="world"?worldName:filename}</b><small>{mode==="world"?(stage==="map"?"World Explorer · 2D":"World Explorer · checkout"):"Structure Viewer · 3D"}</small></span></div><div className="editor-header-tools">{mode==="world"&&world&&<label className="editor-dimension"><span>Dimension</span><select aria-label="Dimension" disabled={!!busy||stage==="preview"} value={dimension} onChange={e=>{const found=world.dimensions.find(d=>d.id===Number(e.target.value));if(found)selectDim(found);}}>{world.dimensions.map(d=><option key={d.id} value={d.id}>{dimensionName(d.id)}</option>)}</select></label>}{mode==="world"?<button disabled={!!busy} className="editor-secondary" onClick={openImport}>Open world</button>:<button disabled={!!busy} className="editor-secondary" onClick={()=>template.current?.click()}>Open file</button>}</div></header>}
-    {mode==="world"&&!immersive&&<section className={"upload"+(dragging?" dragging":"")} {...dropHandlers}><div className="upload-icon"><Icon kind="world"/></div><h2>{world?"Continue your world":"Open a Bedrock world"}</h2><p>{world?`Your current world (${worldName}) is still open locally. Resume it or import another world.`:"Drop a Bedrock world folder or .mcworld / ZIP archive here, or open the Studio import window. Your save stays on this device."}</p><div className="actions">{world&&<button className="button" disabled={!!busy} onClick={()=>setWorkspaceOpen(true)}>Resume world</button>}<button className="button" disabled={!!busy} onClick={openImport}><Icon kind="upload"/> Import world</button></div><small>Local processing · 96 MiB archive limit · Modern paletted terrain</small></section>}
+    {mode==="world"&&!immersive&&<section className={"upload"+(dragging?" dragging":"")} {...dropHandlers}><div className="upload-icon"><Icon kind="world"/></div><h2>{world?"Continue your world":"Open a Bedrock world"}</h2><p>{world?`Your current world (${worldName}) is still open locally. Resume it or import another world.`:"Drop a Bedrock world folder or .mcworld / ZIP archive here, or open the Studio import window. Your save stays on this device."}</p><div className="actions">{world&&<button className="button" disabled={!!busy} onClick={()=>setWorkspaceOpen(true)}>Resume world</button>}<button className="button" disabled={!!busy} onClick={openImport}><Icon kind="upload"/> Import world</button></div><small>Local processing · 2 GiB archive limit · Modern paletted terrain</small></section>}
     {immersive&&mode==="world"&&world&&active&&coords&&<section className="editor-frame"><div className="editor-map-view" hidden={stage!=="map"}>
       <WorldMap key={dimension} dimension={active} box={box??initialBounds(active)} selected={selected} onBox={onCoordinates} onClear={()=>{setSelected(false);setWorldPreview(null);setError("");}}>
         <button className="editor-secondary" aria-expanded={boundsOpen} onClick={()=>setBoundsOpen(x=>!x)}><Icon kind="settings"/> Bounds</button><button className="editor-primary" disabled={!!busy||!selected||!!problem} onClick={()=>void preview()}>Checkout <Icon kind="arrow"/></button>

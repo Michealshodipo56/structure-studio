@@ -4,10 +4,10 @@ import { deflateRawSync, deflateSync } from "node:zlib";
 import { checksum, maskedCrc } from "./binary";
 import { parseMcstructure, writeMcstructure } from "./bedrock";
 import { convertTemplate, openTemplate } from "./converter";
-import { extractSubchunks } from "./leveldb";
+import { extractSubchunks, terrainIsDeferred } from "./leveldb";
 import { NbtReader, NbtWriter, tag } from "./nbt";
-import { archiveFiles, folderFiles, type LocalWorldFiles } from "./world-files";
-import { readWorld, selectStructure, unpackSubchunk } from "./world";
+import { archiveFiles, folderFiles, pathFiles, type LocalWorldFiles } from "./world-files";
+import { readWorld, selectStructure, selectWorldStructure, unpackSubchunk } from "./world";
 import type { Structure } from "./structure";
 
 const bytes=(...xs:number[])=>Buffer.from(xs);
@@ -175,4 +175,77 @@ test("world extraction saves a selected block entity but not those outside the r
   assert.equal(reopened.blocks[0].name,"minecraft:chest");
   assert.deepEqual(writeMcstructure(reopened),raw);
   await assert.rejects(()=>convertTemplate(selection,"java"),/would drop entity data/);
+});
+
+test("indexed import preserves latest WAL writes and tombstones, and matches eager selection",async()=>{
+  const source=fixture(), indexed=await readWorld(asWorld(source),undefined,true), eager=await readWorld(asWorld(source));
+  assert.deepEqual(indexed.dimensions[0].bounds,eager.dimensions[0].bounds);
+  const region={minX:-31,maxX:-30,minZ:49,maxZ:49,minY:-4,maxY:-2};
+  assert.deepEqual(writeMcstructure(await selectWorldStructure(indexed.dimensions[0],region)),writeMcstructure(selectStructure(eager.dimensions[0],region)));
+  const zipIndex=await readWorld(await archiveFiles(zip(source)),undefined,true);
+  assert.deepEqual(writeMcstructure(await selectWorldStructure(zipIndex.dimensions[0],region)),writeMcstructure(selectStructure(eager.dimensions[0],region)));
+});
+
+test("large local folder >160 MiB and >20,000 active subchunks imports and lazily extracts lower levels",async()=>{
+  const source=new Map<string,Buffer>(), added:Buffer[]=[];
+  const rock=subchunk("minecraft:stone",0);
+  // 1001 columns × 21 vertical slabs, split across independent active tables.
+  let id=3;
+  for(let start=0;start<1001;start+=100){
+    const records:[Uint8Array,Uint8Array][]=[];
+    for(let c=start;c<Math.min(start+100,1001);c++)for(let y=0;y<21;y++){
+      const payload=Buffer.from(rock);payload[2]=y;
+      records.push([cat(key(c%100,Math.floor(c/100),y),le64(257)),payload]);
+    }
+    const data=table(records,4);
+    source.set(String(id).padStart(6,"0")+".ldb",data);
+    added.push(cat(bytes(7,0),vari(id),vari(data.length),field(bytes(1)),field(bytes(2))));
+    id++;
+  }
+  source.set("CURRENT",Buffer.from("MANIFEST-000002\n"));
+  source.set("MANIFEST-000002",logRecord(cat(bytes(1),string("leveldb.BytewiseComparator"),bytes(2,99),...added)));
+  const files=[...source].map(([name,data])=>({path:"Huge world/db/"+name,file:new File([Uint8Array.from(data)],name)}));
+  const filler=new Blob([new Uint8Array(60*1024*1024)]);
+  for(let n=100;n<103;n++)files.push({path:"Huge world/db/"+String(n).padStart(6,"0")+".ldb",file:new File([filler],String(n).padStart(6,"0")+".ldb")});
+  const local=pathFiles(files);
+  assert([...local.values()].reduce((sum,f)=>sum+f.size,0)>160*1024*1024);
+  let fullReads=0,rangeReads=0;
+  for(const [name,f] of local){const original=f.read;f.read=async()=>{if(/^00010[012]\.ldb$/.test(name))throw new Error("Obsolete table must not be loaded");fullReads++;return original()};if(f.readRange){const range=f.readRange;f.readRange=async(offset,length)=>{rangeReads++;return range(offset,length)};}}
+  const world=await readWorld(local,undefined,true),dim=world.dimensions[0];
+  assert.equal(dim.columns.length,1001);
+  assert.equal(dim.columns.reduce((n,c)=>n+c.records.length,0),21021);
+  assert.equal(dim.columns[0].topMax,335);
+  assert(terrainIsDeferred(dim.columns[0].records[0].data));
+  const before=rangeReads,wholeBefore=fullReads;
+  const picked=await selectWorldStructure(dim,{minX:0,maxX:1,minZ:0,maxZ:1,minY:0,maxY:1});
+  assert.deepEqual(picked.size,[2,2,2]);assert.equal(picked.blocks.length,8);
+  assert(picked.blocks.every(b=>b.name==="minecraft:stone"));
+  assert(rangeReads>before);assert.equal(fullReads,wholeBefore);
+  assert.equal((await parseMcstructure(writeMcstructure(picked).buffer)).blocks.length,8);
+});
+
+test("active tables totaling over 160 MiB are scanned without retaining unneeded values",async()=>{
+  const payload=Buffer.alloc(15*1024*1024,7);
+  const data=table([[cat(key(0,0,0),le64(257)),subchunk("minecraft:stone",0)],[cat(Buffer.from("unrelated-value"),le64(257)),payload]],0);
+  const shared=new Blob([Uint8Array.from(data)]);
+  const files:{path:string;file:File}[]=[],adds:Buffer[]=[];
+  for(let i=3;i<15;i++){
+    const name=String(i).padStart(6,"0")+".ldb";
+    files.push({path:"Active world/db/"+name,file:new File([shared],name)});
+    adds.push(cat(bytes(7,0),vari(i),vari(data.length),field(bytes(1)),field(bytes(2))));
+  }
+  files.push({path:"Active world/db/CURRENT",file:new File(["MANIFEST-000002\n"],"CURRENT")});
+  files.push({path:"Active world/db/MANIFEST-000002",file:new File([Uint8Array.from(logRecord(cat(bytes(1),string("leveldb.BytewiseComparator"),bytes(2,99),...adds)))],"MANIFEST-000002")});
+  const local=pathFiles(files);
+  assert([...local.values()].reduce((n,f)=>n+f.size,0)>160*1024*1024);
+  const world=await readWorld(local,undefined,true);
+  assert.equal(world.dimensions[0].columns.length,1);
+  assert(terrainIsDeferred(world.dimensions[0].columns[0].records[0].data));
+  const picked=await selectWorldStructure(world.dimensions[0],{minX:0,maxX:0,minZ:0,maxZ:0,minY:0,maxY:0});
+  assert.equal(picked.blocks[0].name,"minecraft:stone");
+});
+
+test("large-world indexing honors a cancellation signal",async()=>{
+  const abort=new AbortController();
+  await assert.rejects(()=>readWorld(asWorld(fixture()),()=>abort.abort(),true,abort.signal),{name:"AbortError"});
 });
