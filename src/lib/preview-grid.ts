@@ -28,7 +28,7 @@ export function blockShape(name:string,states:BlockState):readonly ShapeBox[]{
   return [top?[0,.5,0,1,1,1]:[0,0,0,1,.5,1],rise];
  }
  if(/carpet$/.test(n))return [[0,0,0,1,1/16,1]];
- if(n==="snow_layer"||n==="snow")return [[0,0,0,1,Math.min(1,(Number(state(states,"height")??0)+1)/8),1]];
+ if(n==="snow_layer")return [[0,0,0,1,Math.min(1,(Number(state(states,"height")??0)+1)/8),1]];
  if(/(?:^|_)fence$/.test(n)&&!n.includes("gate"))return [[.375,0,.375,.625,1,.625],[0,.35,.4375,1,.5,.5625],[0,.7,.4375,1,.85,.5625],[.4375,.35,0,.5625,.5,1],[.4375,.7,0,.5625,.85,1]];
  if(/(?:glass_pane|iron_bars)$/.test(n))return [[.4375,0,0,.5625,1,1],[0,0,.4375,1,1,.5625]];
  if(/torch$/.test(n))return [[.4375,0,.4375,.5625,.65,.5625]];
@@ -113,10 +113,11 @@ export async function structurePreviewGrid(structure:Structure,low:number,high:n
  let last=performance.now(),processed=0,savedPositions=0;
  // Prefer the primary material; only show a secondary layer in a saved air cell.
  for(const layer of [0,1])for(const b of structure.blocks){
-  if(b.layer!==layer||b.y<low||b.y>high||isAir(b.name))continue;
+  if(b.layer!==layer||b.y<low||b.y>high)continue;
+  if(layer===0)savedPositions++;if(isAir(b.name))continue;
   const x=b.x,y=b.y-low,z=b.z,i=g.index(Math.floor(x/g.step),Math.floor(y/g.step),Math.floor(z/g.step));
   if(layer===1&&g.values[i])continue;
-  g.put(x,y,z,g.material(b.name,b.states));if(layer===0)savedPositions++;
+  g.put(x,y,z,g.material(b.name,b.states));
   if(++processed%4096===0&&performance.now()-last>10){signal?.throwIfAborted();await yieldBrowser();last=performance.now();}
  }
  signal?.throwIfAborted();

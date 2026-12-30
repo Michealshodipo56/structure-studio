@@ -53,12 +53,12 @@ function pixelTexture(){
  return t;
 }
 function MeshTile({part,material}:{part:PreviewMeshPart;material:THREE.Material}){
- const geometry=useMemo(()=>{
+ const tile=useMemo(()=>{
   const g=new THREE.BufferGeometry();
-  g.setAttribute("position",new THREE.BufferAttribute(part.position,3));g.setAttribute("normal",new THREE.BufferAttribute(part.normal,3));g.setAttribute("color",new THREE.BufferAttribute(part.color,3));g.setAttribute("uv",new THREE.BufferAttribute(part.uv,2));g.setIndex(new THREE.BufferAttribute(part.index,1));g.computeBoundingSphere();return g;
+  g.setAttribute("position",new THREE.BufferAttribute(part.position,3));g.setAttribute("normal",new THREE.BufferAttribute(part.normal,3));g.setAttribute("color",new THREE.BufferAttribute(part.color,3));g.setAttribute("uv",new THREE.BufferAttribute(part.uv,2));g.setIndex(new THREE.BufferAttribute(part.index,1));g.computeBoundingBox();const center=g.boundingBox!.getCenter(new THREE.Vector3());g.translate(-center.x,-center.y,-center.z);g.computeBoundingSphere();return {geometry:g,center};
  },[part]);
- useEffect(()=>()=>geometry.dispose(),[geometry]);
- return <mesh geometry={geometry} material={material} frustumCulled/>;
+ useEffect(()=>()=>tile.geometry.dispose(),[tile]);
+ return <mesh geometry={tile.geometry} position={tile.center} material={material} frustumCulled/>;
 }
 function SceneMeshes({mesh,offset}:{mesh:PreviewMesh;offset:number}){
  const materials=useMemo(()=>{
@@ -70,11 +70,11 @@ function SceneMeshes({mesh,offset}:{mesh:PreviewMesh;offset:number}){
  useEffect(()=>()=>{materials.solid.dispose();materials.translucent.dispose();materials.texture.dispose();},[materials]);
  return <group position={[0,offset,0]}>{mesh.parts.map((p,i)=><MeshTile key={i} part={p} material={p.transparent?materials.translucent:materials.solid}/>)}</group>;
 }
-function ViewCanvas({status,frame,offset=0,grid=true}:{status:Status;frame:Vec3;offset?:number;grid?:boolean}){
+function ViewCanvas({status,frame,offset=0,grid=true,cameraKey=0}:{status:Status;frame:Vec3;offset?:number;grid?:boolean;cameraKey?:number}){
  const distance=Math.max(...frame)*1.5+5;
  const size=status.mesh?.size??frame;
  return <>
- <Canvas frameloop="demand" fallback={<p className="viewer-loading">3D needs WebGL. The exact export remains available.</p>} dpr={[1,1.5]} gl={{antialias:true,powerPreference:"high-performance",logarithmicDepthBuffer:true}} style={{width:"100%",height:"100%"}}>
+ <Canvas key={cameraKey} frameloop="demand" fallback={<p className="viewer-loading">3D needs WebGL. The exact export remains available.</p>} dpr={[1,1.5]} gl={{antialias:true,powerPreference:"high-performance",logarithmicDepthBuffer:true}} style={{width:"100%",height:"100%"}}>
   <color attach="background" args={["#9ed0ed"]}/><ambientLight intensity={1.3}/><directionalLight position={[12,22,8]} intensity={1.7}/><directionalLight position={[-12,10,-8]} intensity={.5}/>
   <PerspectiveCamera makeDefault position={[distance*.85,distance*.7,distance]} fov={44} near={.1} far={Math.max(2000,distance*10)}/>
   {status.mesh&&<SceneMeshes mesh={status.mesh} offset={offset}/>}
@@ -88,17 +88,17 @@ function ViewCanvas({status,frame,offset=0,grid=true}:{status:Status;frame:Vec3;
  </div>
  </>;
 }
-export default function Viewer({structure,layer,range,grid=true}:{structure:Structure;layer?:number|null;range?:HeightRange;grid?:boolean}){
+export default function Viewer({structure,layer,range,grid=true,cameraKey=0}:{structure:Structure;layer?:number|null;range?:HeightRange;grid?:boolean;cameraKey?:number}){
  const low=layer!=null?layer:range?.[0]??0,high=layer!=null?layer:range?.[1]??structure.size[1]-1;
  const source=useMemo<GridSource>(()=>(signal,step)=>structurePreviewGrid(structure,low,high,signal,step),[structure,low,high]);
  const status=usePreview(source);
- return <ViewCanvas status={status} frame={structure.size} offset={(low+high+1-structure.size[1])/2} grid={grid}/>;
+ return <ViewCanvas status={status} frame={structure.size} offset={(low+high+1-structure.size[1])/2} grid={grid} cameraKey={cameraKey}/>;
 }
 /** Opens the whole selected bounds in 3D directly. Resolution adapts to the
  * region's volume instead of imposing the native single-file size constraint. */
-export function RegionViewer({dimension,bounds,crop,grid=true}:{dimension:WorldDimension;bounds:Bounds;crop:HeightRange;grid?:boolean}){
+export function RegionViewer({dimension,bounds,crop,grid=true,cameraKey=0}:{dimension:WorldDimension;bounds:Bounds;crop:HeightRange;grid?:boolean;cameraKey?:number}){
  const low=crop[0],high=crop[1];
  const source=useMemo<GridSource>(()=>(signal,step,progress)=>readPreviewGrid(dimension,{...bounds,minY:low,maxY:high},signal,progress,step),[dimension,bounds,low,high]);
  const status=usePreview(source),frame:Vec3=[bounds.maxX-bounds.minX+1,bounds.maxY-bounds.minY+1,bounds.maxZ-bounds.minZ+1];
- return <ViewCanvas status={status} frame={frame} offset={(low+high-bounds.minY-bounds.maxY)/2} grid={grid}/>;
+ return <ViewCanvas status={status} frame={frame} offset={(low+high-bounds.minY-bounds.maxY)/2} grid={grid} cameraKey={cameraKey}/>;
 }

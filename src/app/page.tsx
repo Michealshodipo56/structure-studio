@@ -8,7 +8,9 @@ import type {OutputFormat} from "@/lib/converter";
 import {nonAir,type Structure} from "@/lib/structure";
 import WorldImportDialog from "@/components/WorldImportDialog";
 import {getFolderPicker,prepareArchive,prepareDrop,preparePickedDirectory,type WorldImport} from "@/lib/world-import";
-import {selectionProblem,clippedWorldBounds,refineSelectionBounds,selectionSections} from "@/lib/map-selection";
+import {selectionProblem,clippedWorldBounds,refineSelectionBounds} from "@/lib/map-selection";
+import {regionExportSections,croppedSection} from "@/lib/preview-grid";
+const RegionViewer=dynamic(()=>import("@/components/Viewer").then(m=>m.RegionViewer),{ssr:false,loading:()=> <p className="viewer-loading">Preparing 3D preview…</p>});
 const Viewer=dynamic(()=>import("@/components/Viewer"),{ssr:false,loading:()=> <p className="viewer-loading">Preparing 3D preview…</p>});
 const WorldMap=dynamic(()=>import("@/components/WorldMap"),{ssr:false});
 const MODES=[["world","World Explorer","Import a world and select a build."],["view","Structure Viewer","Inspect every block in interactive 3D."],["convert","Format Converter","Move builds between supported formats."]] as const;
@@ -34,8 +36,7 @@ export default function Home(){
   const filename=viewerFile?.filename??"";
   const [workspaceOpen,setWorkspaceOpen]=useState(false),[selected,setSelected]=useState(false),[stage,setStage]=useState<"map"|"preview">("map"),[boundsOpen,setBoundsOpen]=useState(false);
   const [previewBox,setPreviewBox]=useState<Bounds|null>(null),[crop,setCrop]=useState<readonly [number,number]|null>(null),[cameraKey,setCameraKey]=useState(0),[grid,setGrid]=useState(true);
-  const [worldPreview,setWorldPreview]=useState<Structure|null>(null);
-  const [sections,setSections]=useState<Bounds[]>([]),[sectionIndex,setSectionIndex]=useState(0),[sectionChooser,setSectionChooser]=useState(false);
+  const [sections,setSections]=useState<Bounds[]>([]),[sectionIndex,setSectionIndex]=useState(0),[detailPart,setDetailPart]=useState(false);
   const manualBounds=useRef(false);
   const [error,setError]=useState(""),[busy,setBusy]=useState(""),[notice,setNotice]=useState("");
   const [slice,setSlice]=useState<number|null>(null),[target,setTarget]=useState<OutputFormat>("bedrock");
@@ -43,6 +44,7 @@ export default function Home(){
   const [importOpen,setImportOpen]=useState(false),[candidate,setCandidate]=useState<WorldImport|null>(null),[checking,setChecking]=useState(false),[importError,setImportError]=useState("");
   const importLock=useRef(false),importAbort=useRef<AbortController|null>(null);
   const generatedUrl=useRef<string|null>(null);
+  const batchAbort=useRef<AbortController|null>(null);
   const active=world?.dimensions.find(d=>d.id===dimension);
   const box=useMemo(()=>{
     if(!coords||Object.values(coords).some(v=>!/^-?\d+$/.test(v.trim())))return null;
@@ -51,12 +53,15 @@ export default function Home(){
   const selectedSize=box ? [box.maxX-box.minX+1,box.maxY-box.minY+1,box.maxZ-box.minZ+1] : null;
   const problem=active?selectionProblem(box,active):null;
   const invalid=active?selectionProblem(box,active,true):null;
+  const part=useMemo(()=>crop&&sections[sectionIndex]?croppedSection(sections[sectionIndex],crop[0],crop[1]):null,[sections,sectionIndex,crop]);
+  const sectioned=!!(active&&previewBox&&selectionProblem(previewBox,active));
+  const canSaveFolder=typeof window!=="undefined"&&typeof (window as unknown as {showDirectoryPicker?:unknown}).showDirectoryPicker==="function";
   const immersive=workspaceOpen&&((mode==="world"&&!!world&&!!active&&!!coords)||(mode==="view"&&!!viewerFile));
   useEffect(()=>{if(immersive){window.scrollTo(0,0);}} ,[immersive]);
   useEffect(()=>()=>{if(generatedUrl.current)URL.revokeObjectURL(generatedUrl.current);},[]);
   function changeMode(next:Mode){setMode(next);setWorkspaceOpen(next==="world"?!!world:next==="view"?!!viewerFile:false);setError("");setNotice("");setSlice(null);}
   function closeWorkspace(){setWorkspaceOpen(false);setError("");setNotice("");requestAnimationFrame(()=>document.getElementById("studio")?.scrollIntoView({block:"start"}));}
-  function selectDim(next:WorldDimension){setSections([]);setSectionChooser(false);manualBounds.current=false;setDimension(next.id);setCoords(stringBounds(initialBounds(next)));setWorldPreview(null);setPreviewBox(null);setCrop(null);setSelected(false);setStage("map");setSlice(null);setError("");}
+  function selectDim(next:WorldDimension){setSections([]);setDetailPart(false);manualBounds.current=false;setDimension(next.id);setCoords(stringBounds(initialBounds(next)));setPreviewBox(null);setCrop(null);setSelected(false);setStage("map");setSlice(null);setError("");}
   function openImport(){setImportOpen(true);setCandidate(null);setImportError("");}
   function closeImport(){if(importAbort.current){importAbort.current.abort();setImportOpen(false);setCandidate(null);return;}if(importLock.current)return;setImportOpen(false);setCandidate(null);setImportError("");}
   async function prepareWorld(load:()=>Promise<WorldImport>){
@@ -95,16 +100,17 @@ export default function Home(){
     }catch(e){setError(e instanceof Error?e.message:"This structure could not be opened");}
     finally{setBusy("");}
   }
-  async function preview(part?:Bounds){
+  async function preview(){
     if(!active||busy)return;
     if(!box||!selected||invalid){setError(invalid??"Select a build on the map first.");return;}
-    setError("");setWorldPreview(null);setNotice("");setBusy("Preparing selection…");
+    setError("");setNotice("");setBusy("Preparing full selection…");
     try{
-      const {selectWorldStructure}=await import("@/lib/world");
-      const chosen=part??(manualBounds.current?box:await refineSelectionBounds(active,box));
-      if(!part&&selectionProblem(chosen,active)){const pieces=selectionSections(active,chosen);if(!pieces.length)throw new Error("No saved terrain in this selection. Select a saved area.");setCoords(stringBounds(chosen));setSections(pieces);setSectionIndex(0);setBoundsOpen(false);setSectionChooser(true);return;}
-      const result=await selectWorldStructure(active,chosen);
-      setSectionChooser(false);setWorldPreview(result);setPreviewBox({...chosen});setCrop([chosen.minY,chosen.maxY]);setStage("preview");setCameraKey(k=>k+1);setSlice(null);setNotice(part?"Section "+(sectionIndex+1)+" of "+sections.length+" ready. Adjust height, save it, then return to 2D to choose another section.":"Selection ready. Adjust height if needed, then save your structure.");
+      const chosen=manualBounds.current?box:await refineSelectionBounds(active,box);
+      const pieces=regionExportSections(active,chosen);
+      if(!pieces.length)throw new Error("No saved terrain in this selection. Select a saved area.");
+      setCoords(stringBounds(chosen));setSections(pieces);setSectionIndex(0);setDetailPart(false);setBoundsOpen(false);
+      setPreviewBox({...chosen});setCrop([chosen.minY,chosen.maxY]);setStage("preview");setCameraKey(k=>k+1);setSlice(null);
+      setNotice("Whole selection opened. The 3D renderer adapts detail as needed; native exports preserve actual blocks.");
     }catch(e){setError(e instanceof Error?e.message:"This selection could not be previewed");}
     finally{setBusy("");}
   }
@@ -118,6 +124,7 @@ export default function Home(){
       // Re-open using the receiver’s parser before the browser receives a download.
       const checked=await openTemplate(file);
       if(checked.size.some((n,i)=>n!==value.size[i]))throw new Error("Export validation failed: dimensions changed");
+      if(format==="bedrock"&&value.origin&&value.origin.some((n,i)=>n!==checked.origin?.[i]))throw new Error("Export validation failed: world origin changed");
       if(generatedUrl.current)URL.revokeObjectURL(generatedUrl.current);
       const url=URL.createObjectURL(file);generatedUrl.current=url;
       const a=document.createElement("a");a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
@@ -125,30 +132,85 @@ export default function Home(){
     }catch(e){setError(e instanceof Error?e.message:"Export could not be created");}
     finally{setBusy("");}
   }
+  const partFilename=(index:number)=>safeStem(worldName)+"-selection"+(sectioned?"-part-"+(index+1):"");
+  function exportLayout(){
+    if(!crop||!previewBox)return [];
+    return sections.flatMap((s,index)=>{const b=croppedSection(s,crop[0],crop[1]);return b?[{index:index+1,filename:partFilename(index)+".mcstructure",origin:[b.minX,b.minY,b.minZ],size:[b.maxX-b.minX+1,b.maxY-b.minY+1,b.maxZ-b.minZ+1],bounds:b}]:[];});
+  }
+  function saveLayout(){
+    if(!previewBox||!crop)return;
+    const manifest={format:"structure-studio-section-layout",selection:clippedWorldBounds(previewBox,crop[0],crop[1]),sections:exportLayout(),notes:"Each file retains its original world origin. Missing terrain positions leave the destination unchanged. This is a placement plan, not confirmation that each part has been exported."};
+    const url=URL.createObjectURL(new Blob([JSON.stringify(manifest,null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download=safeStem(worldName)+"-layout.json";document.body.append(a);a.click();a.remove();window.setTimeout(()=>URL.revokeObjectURL(url),30_000);
+  }
   async function saveWorld(){
+    if(!active||!previewBox||!crop||busy||!part)return;
+    setBusy("Preparing selected part…");setError("");setNotice("");
+    try{const {selectWorldStructure}=await import("@/lib/world");const cropped=await selectWorldStructure(active,part);await download(cropped,"bedrock",partFilename(sectionIndex));}catch(e){setError(e instanceof Error?e.message:"Selection could not be saved.");}finally{setBusy("");}
+  }
+  async function saveAllParts(){
     if(!active||!previewBox||!crop||busy)return;
-    setBusy("Preparing selected layers…");setError("");setNotice("");
-    try{const {selectWorldStructure}=await import("@/lib/world");const cropped=await selectWorldStructure(active,clippedWorldBounds(previewBox,crop[0],crop[1]));await download(cropped,"bedrock",safeStem(worldName)+"-selection"+(sections.length?"-part-"+(sectionIndex+1):""));}catch(e){setError(e instanceof Error?e.message:"Selection could not be saved.");}finally{setBusy("");}
+    const picker=(window as unknown as {showDirectoryPicker?:(options:{mode:"readwrite"})=>Promise<FileSystemDirectoryHandle>}).showDirectoryPicker;
+    const planned=exportLayout();if(!picker||!planned.length)return;
+    let destination:FileSystemDirectoryHandle;
+    try{destination=await picker.call(window,{mode:"readwrite"});}catch(e){if(!(e instanceof DOMException&&e.name==="AbortError"))setError(e instanceof Error?e.message:"Folder access not available");return;}
+    const controller=new AbortController();batchAbort.current=controller;setBusy("Preparing export folder…");setError("");setNotice("");
+    let complete=0,failed=0;
+    const outcomes:{index:number;filename:string;origin:number[];size:number[];bounds:Bounds;status:string;error?:string}[]=planned.map(p=>({...p,status:"pending"}));
+    try{
+      // Create a fresh subdirectory to avoid overwriting user files. Each part is
+      // validated then written and closed before reading the next; no giant ZIP.
+      const folder=await destination.getDirectoryHandle(safeStem(worldName)+"-selection-"+Date.now()+"-"+Math.random().toString(36).slice(2,8),{create:true});
+      const {selectWorldStructure}=await import("@/lib/world");
+      const {convertTemplate,openTemplate}=await import("@/lib/converter");
+      for(const entry of outcomes){
+        if(controller.signal.aborted)break;
+        setBusy("Saving part "+(complete+failed+1)+" of "+outcomes.length+"…");
+        try{
+          const result=await selectWorldStructure(active,entry.bounds,controller.signal);
+          const out=await convertTemplate(result,"bedrock");
+          const file=new File([out.data],entry.filename,{type:out.mime});const check=await openTemplate(file);
+          if(check.size.some((n,i)=>n!==entry.size[i])||entry.origin.some((n,i)=>n!==check.origin?.[i]))throw new Error("Export dimensions or origin changed");
+          controller.signal.throwIfAborted();
+          const handle=await folder.getFileHandle(entry.filename,{create:true});
+          const writable=await handle.createWritable();try{await writable.write(file);await writable.close();}catch(e){await writable.abort().catch(()=>{});throw e;}
+          entry.status="saved";complete++;
+        }catch(e){if(controller.signal.aborted)break;entry.status="failed";entry.error=e instanceof Error?e.message:"Export failed";failed++;}
+      }
+      const manifest=await folder.getFileHandle("layout.json",{create:true});const writer=await manifest.createWritable();
+      try{await writer.write(JSON.stringify({format:"structure-studio-section-layout",selection:clippedWorldBounds(previewBox,crop[0],crop[1]),sections:outcomes,cancelled:controller.signal.aborted,notes:"Place each saved section using its world origin. Missing positions leave destination unchanged."},null,2));await writer.close();}catch(e){await writer.abort().catch(()=>{});throw e;}
+      setNotice((controller.signal.aborted?"Export cancelled. ":"")+complete+" / "+outcomes.length+" parts saved to "+folder.name+" with layout.json."+(failed?" "+failed+" failed; see manifest for details.":""));
+    }catch(e){setError((e instanceof Error?e.message:"Batch export failed")+(complete?" · "+complete+" parts already saved.":""));}
+    finally{batchAbort.current=null;setBusy("");}
   }
   function adjustCrop(which:"bottom"|"top",value:number){if(!crop||!previewBox)return;const low=which==="bottom"?Math.max(previewBox.minY,Math.min(crop[1],value)):crop[0];const high=which==="top"?Math.min(previewBox.maxY,Math.max(crop[0],value)):crop[1];setCrop([low,high]);setNotice("");}
-  function backToMap(){setStage("map");if(sections.length)setSectionChooser(true);setError("");setNotice("");}
-  function changeCoord(key:keyof Bounds,value:string){manualBounds.current=true;setSections([]);setSectionChooser(false);setCoords(c=>c?{...c,[key]:value}:c);setSelected(true);setWorldPreview(null);setPreviewBox(null);setCrop(null);setError("");setNotice("");}
+  function backToMap(){setStage("map");setDetailPart(false);setError("");setNotice("");}
+  function changeCoord(key:keyof Bounds,value:string){manualBounds.current=true;setSections([]);setDetailPart(false);setCoords(c=>c?{...c,[key]:value}:c);setSelected(true);setPreviewBox(null);setCrop(null);setError("");setNotice("");}
   const [dragging,setDragging]=useState(false);
   function scrollStudio(){document.getElementById("studio")?.scrollIntoView({behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});}
   function dropFile(event:React.DragEvent<HTMLElement>){event.preventDefault();setDragging(false);if(busy)return;if(mode==="world"){openImport();void prepareWorld(()=>prepareDrop(event.dataTransfer));}else{const file=event.dataTransfer.files[0];if(file)void importStructure(file);}}
   const dropHandlers={onDragOver:(e:React.DragEvent<HTMLElement>)=>{e.preventDefault();if(!busy)setDragging(true);},onDragLeave:(e:React.DragEvent<HTMLElement>)=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDragging(false);},onDrop:dropFile};
-  function onCoordinates(next:Bounds){manualBounds.current=false;setSections([]);setSectionChooser(false);setCoords(stringBounds(next));setSelected(true);setWorldPreview(null);setPreviewBox(null);setCrop(null);setSlice(null);setError("");setNotice("");}
-  const renderPreview=(value:Structure,name:string,isWorld:boolean)=><div className="editor-3d" aria-label="Interactive 3D structure preview">
-    <div className="editor-canvas"><Viewer key={cameraKey} structure={value} layer={isWorld?null:slice} range={isWorld&&crop&&previewBox?[crop[0]-previewBox.minY,crop[1]-previewBox.minY]:undefined} grid={grid}/><div className="preview-coordinates"><b>{isWorld?"3D checkout":"3D viewer"}</b><span>Drag to rotate · scroll/pinch to zoom · right-drag to pan</span><small>Original simplified voxel materials, not Minecraft textures.</small></div></div>
+  function onCoordinates(next:Bounds){manualBounds.current=false;setSections([]);setDetailPart(false);setCoords(stringBounds(next));setSelected(true);setPreviewBox(null);setCrop(null);setSlice(null);setError("");setNotice("");}
+  const renderPreview=(value:Structure|null,name:string,isWorld:boolean)=>{
+   const sz=isWorld&&previewBox?[previewBox.maxX-previewBox.minX+1,previewBox.maxY-previewBox.minY+1,previewBox.maxZ-previewBox.minZ+1]:value!.size;
+   return <div className="editor-3d" aria-label="Interactive 3D structure preview">
+    <div className="editor-canvas">{isWorld&&active&&previewBox&&crop?<RegionViewer cameraKey={cameraKey} dimension={active} bounds={detailPart&&part?part:previewBox} crop={detailPart&&part?[part.minY,part.maxY]:crop} grid={grid}/>:value&&<Viewer cameraKey={cameraKey} structure={value} layer={slice} grid={grid}/>} <div className="preview-coordinates"><b>{isWorld?"3D checkout":"3D viewer"}</b><span>Drag to rotate · scroll/pinch to zoom · right-drag to pan</span><small>Saved voxel geometry with original approximate materials.</small></div></div>
     <aside className="preview-panel"><div className="preview-heading"><span className="section-kicker"><span className="pixel-dot"/> {isWorld?"Selection height":"Structure details"}</span><h2>{name}</h2></div>
-      <div className="preview-stat"><span>Dimensions</span><b>{value.size[0]} × {isWorld&&crop?crop[1]-crop[0]+1:value.size[1]} × {value.size[2]}</b></div>
+      <div className="preview-stat"><span>Dimensions</span><b>{sz[0]} × {isWorld&&crop?crop[1]-crop[0]+1:sz[1]} × {sz[2]}</b></div>
       {isWorld&&crop&&previewBox?<><div className="height-control"><div className="height-title"><span>Top</span><b>Y {crop[1]}</b></div><div className="height-buttons"><button aria-label="Decrease top" disabled={crop[1]<=crop[0]||!!busy} onClick={()=>adjustCrop("top",crop[1]-1)}>−</button><input aria-label="Top height" type="range" min={crop[0]} max={previewBox.maxY} value={crop[1]} disabled={!!busy} onChange={e=>adjustCrop("top",Number(e.target.value))}/><button aria-label="Increase top" disabled={crop[1]>=previewBox.maxY||!!busy} onClick={()=>adjustCrop("top",crop[1]+1)}>+</button></div></div>
-        <div className="height-interval" aria-label="Selected vertical interval"><div className="height-column"><span style={{bottom:`${(crop[0]-previewBox.minY)/value.size[1]*100}%`,height:`${(crop[1]-crop[0]+1)/value.size[1]*100}%`}}/></div><div><b>{crop[1]-crop[0]+1}</b><small>blocks high</small></div></div>
-        <div className="height-control"><div className="height-title"><span>Bottom</span><b>Y {crop[0]}</b></div><div className="height-buttons"><button aria-label="Decrease bottom" disabled={crop[0]<=previewBox.minY||!!busy} onClick={()=>adjustCrop("bottom",crop[0]-1)}>−</button><input aria-label="Bottom height" type="range" min={previewBox.minY} max={crop[1]} value={crop[0]} disabled={!!busy} onChange={e=>adjustCrop("bottom",Number(e.target.value))}/><button aria-label="Increase bottom" disabled={crop[0]>=crop[1]||!!busy} onClick={()=>adjustCrop("bottom",crop[0]+1)}>+</button></div></div><button className="editor-text-button" onClick={()=>setCrop([previewBox.minY,previewBox.maxY])}>Reset full height</button><p className="note">Only these visible height layers will be saved. To expand beyond the extracted range, return to 2D and edit the Y coordinates.</p></>:<><div className="preview-stat"><span>Non-air entries</span><b>{nonAir(value.blocks).toLocaleString()}</b></div>{value.origin&&<div className="preview-stat"><span>World origin</span><b>{value.origin.join(", ")}</b></div>}<label className="field">Vertical slice<select value={slice??"all"} onChange={e=>setSlice(e.target.value==="all"?null:Number(e.target.value))}><option value="all">All layers</option>{Array.from({length:Math.min(value.size[1],2048)},(_,i)=><option key={i} value={i}>Y = {i+(value.origin?.[1]??0)}</option>)}</select></label></>}
-      <details className="preview-warnings"><summary>Format and export notes {value.warnings.length>0?`(${value.warnings.length})`:""}</summary>{value.warnings.map(w=><p key={w}>{w}</p>)}<p>Preview geometry represents blocks approximately; native download retains supported structure data.</p></details>
+        <div className="height-interval" aria-label="Selected vertical interval"><div className="height-column"><span style={{bottom:`${(crop[0]-previewBox.minY)/sz[1]*100}%`,height:`${(crop[1]-crop[0]+1)/sz[1]*100}%`}}/></div><div><b>{crop[1]-crop[0]+1}</b><small>blocks high</small></div></div>
+        <div className="height-control"><div className="height-title"><span>Bottom</span><b>Y {crop[0]}</b></div><div className="height-buttons"><button aria-label="Decrease bottom" disabled={crop[0]<=previewBox.minY||!!busy} onClick={()=>adjustCrop("bottom",crop[0]-1)}>−</button><input aria-label="Bottom height" type="range" min={previewBox.minY} max={crop[1]} value={crop[0]} disabled={!!busy} onChange={e=>adjustCrop("bottom",Number(e.target.value))}/><button aria-label="Increase bottom" disabled={crop[0]>=crop[1]||!!busy} onClick={()=>adjustCrop("bottom",crop[0]+1)}>+</button></div></div><button className="editor-text-button" onClick={()=>setCrop([previewBox.minY,previewBox.maxY])}>Reset full height</button><p className="note">Only these height layers will be saved. To expand beyond this selection, return to the 2D map and edit Y coordinates.</p></>:<><div className="preview-stat"><span>Non-air entries</span><b>{nonAir(value!.blocks).toLocaleString()}</b></div>{value?.origin&&<div className="preview-stat"><span>World origin</span><b>{value!.origin!.join(", ")}</b></div>}<label className="field">Vertical slice<select value={slice??"all"} onChange={e=>setSlice(e.target.value==="all"?null:Number(e.target.value))}><option value="all">All layers</option>{Array.from({length:Math.min(value!.size[1],2048)},(_,i)=><option key={i} value={i}>Y = {i+(value?.origin?.[1]??0)}</option>)}</select></label></>}
+      {isWorld&&sectioned&&<div className="region-parts"><h3>Exact native export</h3><p>Whole selection stays in the 3D view. Minecraft's native-size export uses {sections.length.toLocaleString()} {sections.length===1?"part":"parts"} with their saved coordinates.</p><label className="field">Part number<input aria-label="Export part number" type="number" min={1} max={sections.length} value={sectionIndex+1} disabled={!!busy} onChange={e=>{const n=Number(e.target.value);if(Number.isSafeInteger(n)&&n>=1&&n<=sections.length){setSectionIndex(n-1);if(detailPart)setCameraKey(k=>k+1);}}}/></label>
+        {part?<code>X {part.minX} · Y {part.minY} · Z {part.minZ}<br/>{part.maxX-part.minX+1} × {part.maxY-part.minY+1} × {part.maxZ-part.minZ+1}</code>:<p>Part is outside the current height crop.</p>}
+        <button className="editor-secondary" disabled={!!busy||(!part&&!detailPart)} onClick={()=>{setDetailPart(d=>!d);setCameraKey(k=>k+1);}}>{detailPart?"Show entire selection":"Inspect this part closely"}</button>
+        <button className="editor-secondary" disabled={!!busy} onClick={saveLayout}>Download layout manifest</button>
+        {canSaveFolder&&<button className="editor-secondary" disabled={!!busy} onClick={()=>void saveAllParts()}>Save all parts to folder</button>}
+        {!canSaveFolder&&<p>Save each part individually using the download button; the manifest lists their positions.</p>}
+        {batchAbort.current&&busy&&<button className="editor-secondary" onClick={()=>batchAbort.current?.abort()}>Cancel batch export</button>}
+      </div>}
+      <details className="preview-warnings"><summary>Format and export notes {value?.warnings.length? `(${value.warnings.length})`:""}</summary>{value?.warnings.map(w=><p key={w}>{w}</p>)}<p>Preview materials and some block shapes are approximate. Full saved block states, secondary layers and readable block entities remain in native exports; unstored terrain is not invented.</p></details>
     </aside>
-    <div className="preview-dock"><div className="preview-view-tools"><button onClick={()=>setCameraKey(k=>k+1)}>Reset view</button><button aria-pressed={grid} onClick={()=>setGrid(g=>!g)}>Grid</button></div>{isWorld?<><button className="editor-secondary" disabled={!!busy} onClick={backToMap}>← 2D map</button><button className="editor-primary" disabled={!!busy} onClick={()=>void saveWorld()}><Icon kind="download"/> Save .mcstructure</button></>:<button className="editor-primary" disabled={!!busy} onClick={()=>void download(value,"bedrock",name)}>Download .mcstructure</button>}</div>
-  </div>;
+    <div className="preview-dock"><div className="preview-view-tools"><button onClick={()=>setCameraKey(k=>k+1)}>Reset view</button><button aria-pressed={grid} onClick={()=>setGrid(g=>!g)}>Grid</button></div>{isWorld?<><button className="editor-secondary" disabled={!!busy} onClick={backToMap}>← 2D map</button><button className="editor-primary" disabled={!!busy||!part} onClick={()=>void saveWorld()}><Icon kind="download"/> {sectioned?"Save part .mcstructure":"Save .mcstructure"}</button></>:<button className="editor-primary" disabled={!!busy} onClick={()=>{if(value)void download(value,"bedrock",name);}}>Download .mcstructure</button>}</div>
+  </div>;};
   return <main className={"shell"+(immersive?" immersive-shell":"")}>
     <div hidden={immersive} className="landing-top">
     <header className="site-header"><a className="brand" href="#top" aria-label="Structure Studio home"><Image src="/studio-emblem.svg" width={48} height={48} alt=""/><span>Structure<span className="brand-accent">Studio</span><small>Minecraft creative toolkit</small></span></a><nav className="header-nav" aria-label="Main navigation"><a href="#top">Home</a><a href="#studio">Tools</a><a href="#workflow">How it works</a></nav><button className="header-cta" disabled={!!busy} onClick={()=>{openImport();}}>Open world <Icon kind="arrow"/></button></header>
@@ -167,13 +229,12 @@ export default function Home(){
     {immersive&&<header className="editor-topbar"><button className="editor-back" aria-label="Back to Studio" disabled={!!busy} onClick={closeWorkspace}>← <span>Studio</span></button><div className="editor-name"><Image src="/studio-emblem.svg" width={30} height={30} alt=""/><span><b>{mode==="world"?worldName:filename}</b><small>{mode==="world"?(stage==="map"?"World Explorer · 2D":"World Explorer · checkout"):"Structure Viewer · 3D"}</small></span></div><div className="editor-header-tools">{mode==="world"&&world&&<label className="editor-dimension"><span>Dimension</span><select aria-label="Dimension" disabled={!!busy||stage==="preview"} value={dimension} onChange={e=>{const found=world.dimensions.find(d=>d.id===Number(e.target.value));if(found)selectDim(found);}}>{world.dimensions.map(d=><option key={d.id} value={d.id}>{dimensionName(d.id)}</option>)}</select></label>}{mode==="world"?<button disabled={!!busy} className="editor-secondary" onClick={openImport}>Open world</button>:<button disabled={!!busy} className="editor-secondary" onClick={()=>template.current?.click()}>Open file</button>}</div></header>}
     {mode==="world"&&!immersive&&<section className={"upload"+(dragging?" dragging":"")} {...dropHandlers}><div className="upload-icon"><Icon kind="world"/></div><h2>{world?"Continue your world":"Open a Bedrock world"}</h2><p>{world?`Your current world (${worldName}) is still open locally. Resume it or import another world.`:"Drop a Bedrock world folder or .mcworld / ZIP archive here, or open the Studio import window. Your save stays on this device."}</p><div className="actions">{world&&<button className="button" disabled={!!busy} onClick={()=>setWorkspaceOpen(true)}>Resume world</button>}<button className="button" disabled={!!busy} onClick={openImport}><Icon kind="upload"/> Import world</button></div><small>Local processing · 2 GiB archive limit · Modern paletted terrain</small></section>}
     {immersive&&mode==="world"&&world&&active&&coords&&<section className="editor-frame"><div className="editor-map-view" hidden={stage!=="map"}>
-      <WorldMap key={dimension} dimension={active} box={box??initialBounds(active)} selected={selected} onBox={onCoordinates} onClear={()=>{setSections([]);setSectionChooser(false);setSelected(false);setWorldPreview(null);setError("");}}>
-        <button className="editor-secondary" aria-expanded={boundsOpen} onClick={()=>{setSectionChooser(false);setBoundsOpen(x=>!x);}}><Icon kind="settings"/> Bounds</button><button className="editor-primary" disabled={!!busy||!selected||!!invalid} onClick={()=>void preview()}>Checkout <Icon kind="arrow"/></button>
+      <WorldMap key={dimension} dimension={active} box={box??initialBounds(active)} selected={selected} onBox={onCoordinates} onClear={()=>{setSections([]);setDetailPart(false);setSelected(false);setError("");}}>
+        <button className="editor-secondary" aria-expanded={boundsOpen} onClick={()=>{setDetailPart(false);setBoundsOpen(x=>!x);}}><Icon kind="settings"/> Bounds</button><button className="editor-primary" disabled={!!busy||!selected||!!invalid} onClick={()=>void preview()}>Checkout <Icon kind="arrow"/></button>
       </WorldMap>
-      <div className="selection-hud"><b>{selected&&selectedSize&&selectedSize.every(n=>n>0)?selectedSize.join(" × ")+" blocks":"No build selected"}</b><span>{selected&&invalid?invalid:selected&&problem?"Large build · Checkout will let you preview and export it in sections.":"Select two opposite corners to frame a build."}</span></div>
-      {sectionChooser&&sections.length>0&&<aside className="bounds-panel section-chooser" aria-label="Large selection checkout"><div className="bounds-top"><h2>Large build checkout</h2><button aria-label="Close section checkout" onClick={()=>setSectionChooser(false)}>×</button></div><p>This selection contains {sections.length.toLocaleString()} saved sections. Each section fits the supported native export size. Preview and save them individually, using their world coordinates to place them together.</p><label className="field">Section<select value={sectionIndex} onChange={e=>setSectionIndex(Number(e.target.value))}>{sections.map((s,i)=><option key={i} value={i}>Part {i+1} · X {s.minX}, Y {s.minY}, Z {s.minZ}</option>)}</select></label><p>{sections[sectionIndex].maxX-sections[sectionIndex].minX+1} × {sections[sectionIndex].maxY-sections[sectionIndex].minY+1} × {sections[sectionIndex].maxZ-sections[sectionIndex].minZ+1} blocks</p><button className="editor-primary" disabled={!!busy} onClick={()=>void preview(sections[sectionIndex])}>Open section in 3D <Icon kind="arrow"/></button></aside>}
+      <div className="selection-hud"><b>{selected&&selectedSize&&selectedSize.every(n=>n>0)?selectedSize.join(" × ")+" blocks":"No build selected"}</b><span>{selected&&invalid?invalid:selected&&problem?"Large build · Preview the whole selection in 3D; exact exports use parts.":"Select two opposite corners to frame a build."}</span></div>
       {boundsOpen&&<aside className="bounds-panel"><div className="bounds-top"><h2>Selection bounds</h2><button aria-label="Close bounds" onClick={()=>setBoundsOpen(false)}>×</button></div><p>Coordinates are inclusive. You can set the Y limits before checkout, including the foundation.</p><div className="coords">{fields.map(([k,label])=><label className="field" key={k}>{label}<input type="text" inputMode="text" value={coords[k]} disabled={!!busy} onChange={e=>changeCoord(k,e.currentTarget.value)}/></label>)}</div><button className="editor-secondary" disabled={!!busy} onClick={openImport}>Open another world</button>{world.warnings.map(w=><p className="warning" key={w}>{w}</p>)}</aside>}
-    </div>{stage==="preview"&&worldPreview&&renderPreview(worldPreview,safeStem(worldName)+"-selection",true)}</section>}
+    </div>{stage==="preview"&&previewBox&&renderPreview(null,safeStem(worldName)+"-selection",true)}</section>}
     {mode==="view"&&!immersive&&<section className={"upload"+(dragging?" dragging":"")} {...dropHandlers}><div className="upload-icon"><Icon kind="view"/></div><h2>Open a structure</h2><p>Open a Bedrock .mcstructure, a Structure Studio JSON archive, or a basic Java .nbt structure to rotate and inspect it in 3D.</p><div className="actions">{viewerFile&&<button className="button" disabled={!!busy} onClick={()=>setWorkspaceOpen(true)}>Resume 3D viewer</button>}<button className="button" disabled={!!busy} onClick={()=>template.current?.click()}>Select structure file</button></div></section>}
     {immersive&&mode==="view"&&viewerFile&&<section className="editor-frame">{renderPreview(viewerFile.structure,viewerFile.filename,false)}</section>}
     {mode==="convert"&&<section className={"upload converter-panel"+(dragging?" dragging":"")} {...dropHandlers}><div className="upload-icon"><Icon kind="convert"/></div><h2>Convert a structure</h2><p>Open a structure file and choose its target format. Files are processed on your device.</p><div className="converter-flow"><div className="converter-side"><span>Source file</span><b>{converterFile?converterFile.filename:"No file selected"}</b>{converterFile&&<small>{converterFile.structure.size.join(" × ")} blocks · {nonAir(converterFile.structure.blocks).toLocaleString()} non-air entries</small>}<button className="outline" disabled={!!busy} onClick={()=>template.current?.click()}>{converterFile?"Change file":"Select structure file"}</button></div><div className="converter-arrow"><Icon kind="convert"/></div><div className="converter-side"><label className="field">Output format<select aria-label="Output format" value={target} disabled={!!busy} onChange={e=>setTarget(e.target.value as OutputFormat)}><option value="bedrock">Bedrock (.mcstructure)</option><option value="portable">Portable (.json)</option><option value="java">Java basic structure (.nbt)</option></select></label><button className="button" disabled={!!busy||!converterFile} onClick={()=>{if(converterFile)void download(converterFile.structure,target,converterFile.filename);}}>Convert &amp; download</button></div></div><small>Java conversion rejects unsupported blocks, state mappings and entity data instead of silently losing them.</small></section>}

@@ -53,3 +53,12 @@
 .map-generation-help code{display:block;overflow-wrap:anywhere;padding:6px;margin:4px 0;background:#15271e;border-radius:4px;font-size:10px}
 .map-generation-help button{margin:4px 0;padding:5px 8px;font-size:11px}
 .map-generation-help small{display:block;font-size:10px}
+
+/* Whole-region checkout: keep loading and fidelity information visible without
+   blocking orbit/pan, and place exact-export controls beside the height crop. */
+.region-preview-status{position:absolute;left:20px;bottom:92px;max-width:min(420px,calc(100% - 320px));display:flex;flex-direction:column;gap:4px;padding:10px 13px;border-radius:9px;background:#24402dea;border:1px solid #507549;color:#edf5e8;font-size:12px;pointer-events:none}
+.region-preview-status:empty{display:none}.region-preview-status span{color:#d4e3cc;font-size:11px}.region-preview-error{color:#ffd5cb}
+.region-parts{border-top:1px solid #cbd9bf;padding:12px 0;margin-top:10px;display:flex;flex-direction:column;gap:8px}
+.region-parts h3{font-size:14px;margin:0}.region-parts p{font-size:11px;line-height:1.45;margin:0;color:#4e644a}.region-parts code{font-size:11px;line-height:1.65;overflow-wrap:anywhere}.region-parts .editor-secondary{padding:8px;min-height:36px;font-size:11px;white-space:normal;width:100%;box-shadow:none}.region-parts .field{margin:0}
+@media(max-width:800px){.region-preview-status{left:10px;bottom:90px;max-width:calc(100% - 235px);font-size:11px;padding:8px}.region-preview-status span{font-size:10px}}
+@media(max-width:540px){.region-preview-status{left:8px;bottom:166px;max-width:calc(100% - 180px)}}
