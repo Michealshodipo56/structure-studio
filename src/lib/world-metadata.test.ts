@@ -10,15 +10,15 @@ function level(seed:bigint){
  const bytes=new Uint8Array(payload.length+8),v=new DataView(bytes.buffer);v.setInt32(0,10,true);v.setUint32(4,payload.length,true);bytes.set(payload,8);return bytes;
 }
 test("Bedrock level.dat preserves signed 64-bit seed, version, generator and spawn",()=>{
- const seed=-9223372036854775807n,m=parseLevelDat(level(seed));
+ const seed=BigInt("-9223372036854775807"),m=parseLevelDat(level(seed));
  assert.equal(m.seed,seed.toString());assert.equal(m.name,"My city");assert.equal(m.generator,"infinite");assert.deepEqual(m.version,[1,26,60,0,0]);assert.deepEqual(m.spawn,[-100,70,200]);assert.equal(m.experimentsEnabled,true);
- assert.equal(parseLevelDat(level(0n)).seed,"0");
+ assert.equal(parseLevelDat(level(BigInt("0"))).seed,"0");
  const truncated=level(seed).subarray(0,12);assert.throws(()=>parseLevelDat(truncated),/header/);
 });
 test("folder metadata must be a sibling of the active database, not another world",async()=>{
- const files=pathFiles([{path:"other/level.dat",file:new File([level(999n)],"level.dat")},{path:"world/db/CURRENT",file:new File(["MANIFEST-000001\n"],"CURRENT")},{path:"world/level.dat",file:new File([level(9007199254740993n)],"level.dat")},{path:"world/world_behavior_packs.json",file:new File(['[{"pack_id":"example"}]'],"world_behavior_packs.json")}]);
+ const files=pathFiles([{path:"other/level.dat",file:new File([level(BigInt("999"))],"level.dat")},{path:"world/db/CURRENT",file:new File(["MANIFEST-000001\n"],"CURRENT")},{path:"world/level.dat",file:new File([level(BigInt("9007199254740993"))],"level.dat")},{path:"world/world_behavior_packs.json",file:new File(['[{"pack_id":"example"}]'],"world_behavior_packs.json")}]);
  assert.equal(files.size,1);const m=await readWorldMetadata(files);assert.equal(m.metadata?.seed,"9007199254740993");assert.equal(m.metadata?.behaviorPacks,"present");
- const other=pathFiles([{path:"another/level.dat",file:new File([level(999n)],"level.dat")},{path:"world/db/CURRENT",file:new File([""],"CURRENT")}]);
+ const other=pathFiles([{path:"another/level.dat",file:new File([level(BigInt("999"))],"level.dat")},{path:"world/db/CURRENT",file:new File([""],"CURRENT")}]);
  assert.equal((await readWorldMetadata(other)).metadata,undefined);
 });
 function zip(entries:[string,Uint8Array][]){
@@ -27,7 +27,7 @@ function zip(entries:[string,Uint8Array][]){
  const dirs=Buffer.concat(directory),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(entries.length,8);end.writeUInt16LE(entries.length,10);end.writeUInt32LE(dirs.length,12);end.writeUInt32LE(offset,16);return new Blob([Uint8Array.from(Buffer.concat([...locals,dirs,end]))]);
 }
 test("archive importer reads the correct level.dat without adding metadata to the terrain database",async()=>{
- const files=await archiveFiles(zip([["world/db/CURRENT",new TextEncoder().encode("MANIFEST-000001\n")],["other/level.dat",level(999n)],["world/level.dat",level(-1234567890123456789n)],["world/world_behavior_packs.json",new TextEncoder().encode("[]")]]));
+ const files=await archiveFiles(zip([["world/db/CURRENT",new TextEncoder().encode("MANIFEST-000001\n")],["other/level.dat",level(BigInt("999"))],["world/level.dat",level(BigInt("-1234567890123456789"))],["world/world_behavior_packs.json",new TextEncoder().encode("[]")]]));
  assert.equal(files.size,1);const m=await readWorldMetadata(files);assert.equal(m.metadata?.seed,"-1234567890123456789");assert.equal(m.metadata?.behaviorPacks,"none");
 });
 test("malformed metadata does not prevent inspecting saved terrain",async()=>{
