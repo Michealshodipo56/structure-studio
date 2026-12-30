@@ -121,7 +121,7 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
      let p=overview.current.get(key);
      if(!p){const canvas=document.createElement("canvas");canvas.width=canvas.height=32*OVERVIEW_RESOLUTION;p={x:group.x,z:group.z,canvas};
       if(overview.current.size>=256){const oldest=overview.current.keys().next().value!,prior=overview.current.get(oldest)!;prior.canvas.width=prior.canvas.height=1;overview.current.delete(oldest);}
-      for(const c of group.columns)paintOverview(c,cachedOverview(c),p);
+      const g=canvas.getContext("2d",{willReadFrequently:true});if(g){const n=OVERVIEW_RESOLUTION,data=g.createImageData(canvas.width,canvas.height);for(const c of group.columns){const t=cachedOverview(c),sx=(c.x-group.x*32)*n,sy=(c.z-group.z*32)*n;for(let z=0;z<n;z++)for(let x=0;x<n;x++){const color=t?(t.unreadable?0x825644:t.colors[z*n+x]||0x364e40):0x52694b,at=((sy+z)*canvas.width+sx+x)*4;data.data[at]=color>>16&255;data.data[at+1]=color>>8&255;data.data[at+2]=color&255;data.data[at+3]=255;}}g.putImageData(data,0,0);}
      }else overview.current.delete(key);
      overview.current.set(key,p);
      const {x:left,y:top}=screen({x:p.x*512,z:p.z*512}),span=512*view.scale;ctx.drawImage(p.canvas,left,top,span,span);
