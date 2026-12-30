@@ -53,19 +53,8 @@ export function unpackSubchunk(chunk: SubchunkRecord): Storage[] {
   if (r.at !== chunk.data.length) throw new Error("Unexpected trailing terrain data");
   return out;
 }
-export function mapColor(name: string) {
-  if (/water/.test(name)) return 0x437cb8;
-  if (/snow|ice/.test(name)) return 0xd4e9ed;
-  if (/leaves|moss|vine|grass|fern/.test(name)) return 0x659c58;
-  if (/lava/.test(name)) return 0xe58e35;
-  if (/sand|birch/.test(name)) return 0xcfb77e;
-  if (/gravel/.test(name)) return 0x9a9389;
-  if (/log|wood|soil|dirt|root|mud/.test(name)) return 0x866649;
-  if (/terracotta|copper|brick/.test(name)) return 0xac6b55;
-  if (/stone|ore|andesite|deepslate|bedrock/.test(name)) return 0x87919b;
-  if (/wool|glass|concrete|flower/.test(name)) return 0xa9acc3;
-  return 0x83837d;
-}
+export {blockColor as mapColor} from "./block-appearance";
+import {blockColor as mapColor} from "./block-appearance";
 const min = Math.min, max = Math.max;
 export async function readWorld(files: LocalWorldFiles, progress?: (message:string)=>void): Promise<World> {
   const {subchunks:records,blockEntities}=await readTerrainDb(files,progress), groups = new Map<number,Map<string,SubchunkRecord[]>>();

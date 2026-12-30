@@ -6,12 +6,14 @@ Open a supported Minecraft Bedrock world on your device, find a build on a top-d
 
 ## Explore and extract
 
-1. Choose **World Explorer** → **Open .mcworld / ZIP**. A Bedrock world folder containing its `db` directory works on browsers that support directory selection. On Android, the archive picker is the fallback when the browser does not expose directory import.
-2. Choose the dimension if the file contains more than one. Zoom, pan, or fit the map. In **Select area**, tap two opposing corners, or enter X/Z coordinates directly.
-3. Set the Y bottom and top. Coordinates are inclusive. **Preview selection in 3D** opens the selected blocks; use the vertical slice to inspect individual levels.
-4. **Download .mcstructure**. The app reopens the produced file and checks its dimensions before offering the download. The live Minecraft import into a structure block still depends on the game version and platform.
+1. Choose **World Explorer** → **Open .mcworld / ZIP**. A Bedrock world folder containing its `db` directory also works on browsers that support directory selection. On Android, the archive picker is the fallback.
+2. Import opens a dedicated 2D overhead map. Choose the dimension, use **Pan** or two-finger pinch / mouse wheel to navigate, and **Fit** to recenter. Choose **Select**, drag a rectangle or tap two opposing corners. Drag any corner handle to refine the rectangle; **Bounds** provides exact X, Z and inclusive Y coordinates and folder re-import.
+3. Click **Checkout** to move from the 2D map to an independent 3D scene. Orbit, zoom and pan, then adjust top and bottom within the original extracted height range using the height controls. Return to **2D map** to expand the selection or edit exact Y bounds.
+4. **Save .mcstructure** re-extracts the cropped world bounds and reopens the exported file to check dimensions before downloading. The 2D selection is retained when returning to the map. Live Minecraft import depends on your game version and platform.
 
-The map shows saved terrain, not generated chunks absent from the world export. It uses highest saved non-air blocks, simplified colors, north-up negative Z, and does not load Minecraft textures. Missing positions in an extraction remain unset, so they do not clear the destination. The extraction preserves saved block states and the second block layer, plus readable block entities within the selection (for example, container inventories). It does **not** extract mobs, players, scheduled ticks, or biome data from world databases. Open a stable export after leaving the game; do not try to read an in-use database.
+The **Structure Viewer** independently opens saved structures in an orbitable 3D scene. The **Format Converter** independently opens a source file, shows its size, and exports the chosen Bedrock, portable JSON or basic Java format.
+
+The map shows saved terrain, not generated chunks absent from the world export. It uses highest saved non-air blocks, original simplified voxel colors and procedural surface materials (not the official game textures), north-up negative Z, and does not load Minecraft textures. Missing positions in an extraction remain unset, so they do not clear the destination. The extraction preserves saved block states and the second block layer, plus readable block entities within the selection (for example, container inventories). It does **not** extract mobs, players, scheduled ticks, or biome data from world databases. Open a stable export after leaving the game; do not try to read an in-use database.
 
 ## Viewer and converter
 
