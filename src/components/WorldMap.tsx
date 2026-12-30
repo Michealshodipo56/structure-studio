@@ -25,12 +25,12 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
  const [size,setSize]=useState<Size>({w:800,h:520}),[view,setView]=useState(()=>openingView(dimension,{w:800,h:520}));
  const [anchor,setAnchor]=useState<MapPoint|null>(null),[hover,setHover]=useState<MapPoint|null>(null),[cursor,setCursor]=useState<MapPoint|null>(null),[mode,setMode]=useState<'select'|'pan'>('select');
  const overview=useRef<{dimension:WorldDimension;pages:{x:number;z:number;canvas:HTMLCanvasElement}[]}|null>(null);
- const firstResize=useRef(true),tiles=useRef(new Map<Column,{base?:HTMLCanvasElement;detail?:HTMLCanvasElement}>()),surfaces=useRef(new Map<Column,true>()),gesture=useRef<Gesture|null>(null),pointers=useRef(new Map<number,Point>()),suppressTap=useRef(false),liveView=useRef(view);
+ const firstResize=useRef(true),tiles=useRef(new Map<string,{canvas:HTMLCanvasElement;drawn:Set<Column>}>()),surfaces=useRef(new Map<Column,true>()),gesture=useRef<Gesture|null>(null),pointers=useRef(new Map<number,Point>()),suppressTap=useRef(false),liveView=useRef(view);
  const cursorFrame=useRef<number|null>(null),latestCursor=useRef<MapPoint|null>(null),pendingView=useRef<number|null>(null),[version,setVersion]=useState(0),[loading,setLoading]=useState(0);
  const scheduleView=useCallback((update:(v:View)=>View)=>{liveView.current=update(liveView.current);if(pendingView.current===null)pendingView.current=window.setTimeout(()=>{pendingView.current=null;setView(liveView.current);},16);},[]);
  const b=dimension.bounds;
  const columns=useMemo(()=>new Map(dimension.columns.map(c=>[c.x+'/'+c.z,c])),[dimension]);
- useEffect(()=>{tiles.current.clear();surfaces.current.clear();setAnchor(null);setHover(null);firstResize.current=true;scheduleView(()=>openingView(dimension,size));return()=>{if(pendingView.current!==null){clearTimeout(pendingView.current);pendingView.current=null;}};},[dimension]);
+ useEffect(()=>{for(const p of tiles.current.values())p.canvas.width=p.canvas.height=1;tiles.current.clear();surfaces.current.clear();setAnchor(null);setHover(null);firstResize.current=true;scheduleView(()=>openingView(dimension,size));return()=>{if(pendingView.current!==null){clearTimeout(pendingView.current);pendingView.current=null;}};},[dimension]);
  useEffect(()=>{const el=stage.current;if(!el)return;const ro=new ResizeObserver(([entry])=>{if(entry.contentRect.width<1||entry.contentRect.height<1){queueRef.current=[];return;}const next={w:Math.round(entry.contentRect.width),h:Math.round(entry.contentRect.height)};setSize(next);if(firstResize.current){firstResize.current=false;scheduleView(()=>openingView(dimension,next));}});ro.observe(el);return()=>ro.disconnect();},[dimension,scheduleView]);
  const scaleBounds=useCallback((s:Size)=>[Math.max(.000025,fit(dimension,s).scale/4),160] as const,[dimension]);
  const zoom=useCallback((factor:number,point?:Point)=>{scheduleView(v=>{const [min,max]=scaleBounds(size),scale=clamp(v.scale*factor,min,max);const p=point??{x:size.w/2,y:size.h/2};return {x:v.x+(p.x-size.w/2)*(1/v.scale-1/scale),z:v.z+(p.y-size.h/2)*(1/v.scale-1/scale),scale};});},[size,scaleBounds,scheduleView]);
@@ -40,15 +40,26 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
  };el.addEventListener('wheel',wheel,{passive:false});return()=>el.removeEventListener('wheel',wheel);},[zoom,size,scheduleView]);
  function nameAt(x:number,z:number){const c=columns.get(Math.floor(x/16)+"/"+Math.floor(z/16));return c?.names?.[((x%16+16)%16)*16+((z%16+16)%16)];}
  function heightAt(x:number,z:number){const c=columns.get(Math.floor(x/16)+'/'+Math.floor(z/16));const h=c?.heights[((x%16+16)%16)*16+((z%16+16)%16)];return h===undefined||h===-32768?null:h;}
+ // Reuse a small number of texture-atlas canvases. Hundreds of independent
+ // canvases can exhaust the compositor even when each tile is tiny.
  function tile(c:Column,detail:boolean){
-  let pair=tiles.current.get(c);const key=detail?'detail':'base';if(pair?.[key])return pair[key]!;
-  const out=document.createElement('canvas'),pixels=detail?8:1,n=16*pixels;out.width=out.height=n;const ctx=out.getContext('2d');
+  const pixels=detail?8:1,n=16*pixels,group=detail?4:16,gx=Math.floor(c.x/group),gz=Math.floor(c.z/group),key=(detail?'d/':'b/')+gx+'/'+gz;
+  const sx=(c.x-gx*group)*n,sy=(c.z-gz*group)*n;
+  let page=tiles.current.get(key);
+  if(!page){
+   const canvas=document.createElement('canvas');canvas.width=canvas.height=n*group;page={canvas,drawn:new Set()};
+   // Evict least recently used pages, releasing their backing surfaces.
+   if(tiles.current.size>=80){const oldest=tiles.current.keys().next().value!;const prior=tiles.current.get(oldest)!;prior.canvas.width=prior.canvas.height=1;tiles.current.delete(oldest);}
+  }else tiles.current.delete(key);
+  tiles.current.set(key,page);
+  if(page.drawn.has(c))return {canvas:page.canvas,sx,sy,n};
+  const ctx=page.canvas.getContext('2d');
   if(ctx){const data=ctx.createImageData(n,n);for(let z=0;z<16;z++)for(let x=0;x<16;x++){const i=x*16+z,color=c.colors[i];if(!color)continue;const h=c.heights[i],neighbor=x&&z?c.heights[(x-1)*16+z-1]:h,relief=clamp(1+(h-(neighbor===-32768?h:neighbor))*.045,.70,1.2),name=c.names?.[i]??'';
    for(let pz=0;pz<pixels;pz++)for(let px=0;px<pixels;px++){const noise=(((Math.imul(x*pixels+px+37,73856093)^Math.imul(z*pixels+pz+11,19349663)^color)>>>0)%19)*.009;let shade=relief*(.93+noise);
     if(detail){if(/planks|wood/.test(name)&&pz%4===0)shade*=.74;else if(/brick/.test(name)&&(pz===0||px===(pz<4?0:4)||pz===4))shade*=.75;else if(/log|stem/.test(name)&&Math.floor(Math.max(Math.abs(px-3.5),Math.abs(pz-3.5)))%2===0)shade*=.82;if(px===0||pz===0)shade*=.95;}
     const at=((z*pixels+pz)*n+x*pixels+px)*4;data.data[at]=(color>>16&255)*shade;data.data[at+1]=(color>>8&255)*shade;data.data[at+2]=(color&255)*shade;data.data[at+3]=255;
-   }}ctx.putImageData(data,0,0);}
-  pair=pair??{};pair[key]=out;if(tiles.current.size>=2048&&!tiles.current.has(c))tiles.current.delete(tiles.current.keys().next().value!);tiles.current.set(c,pair);return out;
+   }}ctx.putImageData(data,sx,sy);page.drawn.add(c);}
+  return {canvas:page.canvas,sx,sy,n};
  }
  function screen(p:MapPoint,v=view){return {x:(p.x-v.x)*v.scale+size.w/2,y:(p.z-v.z)*v.scale+size.h/2};}
  function coord(p:Point,v=liveView.current):MapPoint{return{x:clamp(Math.floor((p.x-size.w/2)/v.scale+v.x),b.minX,b.maxX),z:clamp(Math.floor((p.y-size.h/2)/v.scale+v.z),b.minZ,b.maxZ)};}
@@ -66,7 +77,7 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;queueRef.current=[];};},[]);
  useEffect(()=>{
   const keep=new Set(visible);for(const c of visible)if(c.surfaceState==="ready"){surfaces.current.delete(c);surfaces.current.set(c,true);}
-  for(const c of surfaces.current.keys()){if(surfaces.current.size<=4096)break;if(!keep.has(c)){releaseColumnSurface(c);surfaces.current.delete(c);tiles.current.delete(c);}}
+  for(const c of surfaces.current.keys()){if(surfaces.current.size<=4096)break;if(!keep.has(c)){releaseColumnSurface(c);surfaces.current.delete(c);}}
   queueRef.current=detailed?visible.filter(c=>c.surfaceState==="pending").sort((a,b)=>(a.x*16+8-view.x)**2+(a.z*16+8-view.z)**2-((b.x*16+8-view.x)**2+(b.z*16+8-view.z)**2)):[];
   setLoading(queueRef.current.length);
   if(running.current||!queueRef.current.length)return;
@@ -97,7 +108,7 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
   for(const c of visible){const {x:left,y:top}=screen({x:c.x*16,z:c.z*16});
    if(c.surfaceState==="unreadable"||!c.colors.length){ctx.fillStyle=c.surfaceState==='unreadable'?'#825644':'#52694b';ctx.fillRect(Math.floor(left),Math.floor(top),Math.max(1,Math.ceil(d)),Math.max(1,Math.ceil(d)));continue;}
    if(view.scale<.38){const i=c.colors[136]?136:c.colors.findIndex(Boolean);if(i<0){ctx.fillStyle='#364e40';}else ctx.fillStyle='#'+c.colors[i].toString(16).padStart(6,'0');ctx.fillRect(left,top,Math.max(1,d),Math.max(1,d));}
-   else {ctx.fillStyle="#364e40";ctx.fillRect(left,top,d,d);ctx.drawImage(tile(c,view.scale>=8),left,top,d,d);}
+   else {ctx.fillStyle="#364e40";ctx.fillRect(left,top,d,d);const t=tile(c,view.scale>=8);ctx.drawImage(t.canvas,t.sx,t.sy,t.n,t.n,left,top,d,d);}
   }
  },[visible,view,size,version,detailed]);
  useEffect(()=>{const el=cv.current,ctx=el?.getContext('2d');if(!el||!ctx)return;
