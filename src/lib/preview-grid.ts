@@ -70,7 +70,7 @@ function gridFor(size:Vec3,minStep=1){
 }
 const yieldBrowser=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
 /** The number of covered records includes saved air, not just occupied voxels. */
-export async function readPreviewGrid(dim:WorldDimension,box:Bounds,signal?:AbortSignal,progress?:(done:number,total:number)=>void,minStep=1):Promise<PreviewGrid>{
+export async function readPreviewGrid(dim:WorldDimension,box:Bounds,signal?:AbortSignal,progress?:(done:number,total:number)=>void,minStep=1,onPartial?:(grid:PreviewGrid)=>void):Promise<PreviewGrid>{
  const issue=selectionProblem(box,dim,true);if(issue)throw new Error(issue);
  const size=sizeOf(box),g=gridFor(size,minStep), records:TerrainSubchunk[]=[];
  for(const col of dim.columns){
@@ -78,7 +78,7 @@ export async function readPreviewGrid(dim:WorldDimension,box:Bounds,signal?:Abor
   for(const r of col.records)if(r.y*16<=box.maxY&&r.y*16+15>=box.minY)records.push(r);
  }
  if(!records.length)throw new Error("No saved terrain overlaps this selection.");
- let savedPositions=0,unreadable=0,processed=0,last=performance.now();
+ let savedPositions=0,unreadable=0,processed=0,last=performance.now(),published=false;
  for(const r of records){
   signal?.throwIfAborted();
   const ox=r.x*16-box.minX,oy=r.y*16-box.minY,oz=r.z*16-box.minZ;
@@ -102,6 +102,10 @@ export async function readPreviewGrid(dim:WorldDimension,box:Bounds,signal?:Abor
    }
   }catch(e){signal?.throwIfAborted();unreadable++;}
   processed++;
+  // Publish one bounded snapshot early, then continue reading the remaining
+  // records. This lets a long checkout show real but explicitly incomplete
+  // terrain instead of freezing behind a blank canvas.
+  if(onPartial&&!published&&records.length>128&&processed>=64&&savedPositions>0){published=true;onPartial({size,cells:g.cells,step:g.step,values:g.values.slice(),palette:[...g.palette],savedPositions,unreadable,processed,total:records.length});}
   if(performance.now()-last>12||processed%64===0){progress?.(processed,records.length);await yieldBrowser();last=performance.now();}
  }
  signal?.throwIfAborted();progress?.(records.length,records.length);

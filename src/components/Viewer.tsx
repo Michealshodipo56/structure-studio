@@ -9,8 +9,8 @@ import {readPreviewGrid,structurePreviewGrid,type PreviewGrid,type Vec3} from "@
 import {buildPreviewMesh,PreviewBudgetError,type PreviewMesh,type PreviewMeshPart} from "@/lib/preview-mesh";
 
 export type HeightRange=readonly [number,number];
-type Status={message:string;grid?:PreviewGrid;mesh?:PreviewMesh;error?:string};
-type GridSource=(signal:AbortSignal,step:number,progress:(done:number,total:number)=>void)=>Promise<PreviewGrid>;
+type Status={message:string;grid?:PreviewGrid;mesh?:PreviewMesh;error?:string;partial?:boolean};
+type GridSource=(signal:AbortSignal,step:number,progress:(done:number,total:number)=>void,partial:(grid:PreviewGrid)=>void)=>Promise<PreviewGrid>;
 function usePreview(source:GridSource){
  const [status,setStatus]=useState<Status>({message:"Preparing saved voxels…"});
  useEffect(()=>{
@@ -22,11 +22,19 @@ function usePreview(source:GridSource){
    try{
     let step=1;
     for(;;){
-     const grid=await source(signal,step,(done,total)=>{if(!signal.aborted)setStatus({message:"Reading saved terrain · "+done.toLocaleString()+" / "+total.toLocaleString()});});
+     let finalReading=false;
+     const grid=await source(signal,step,(done,total)=>{if(!signal.aborted)setStatus(previous=>({...previous,message:"Reading saved terrain · "+done.toLocaleString()+" / "+total.toLocaleString()}));},partial=>{
+      // The snapshot has its own copied IDs; the full scan can continue safely.
+      // Only one incomplete mesh is attempted per resolution.
+      void buildPreviewMesh(partial,signal,undefined,100_000).then(mesh=>{
+       if(!signal.aborted&&!finalReading)setStatus(previous=>({...previous,mesh,grid:{...partial,values:new Uint32Array(0),palette:[]},partial:true}));
+      }).catch(()=>{/* If the partial mesh is too complex, wait for the full adaptive result. */});
+     });
+     finalReading=true;
      signal.throwIfAborted();
-     setStatus({message:"Building exposed voxel faces…"});
+     setStatus(previous=>({...previous,message:"Building exposed voxel faces…"}));
      try{
-      const mesh=await buildPreviewMesh(grid,signal,(done,total)=>{if(!signal.aborted)setStatus({message:"Building voxel faces · "+done.toLocaleString()+" / "+total.toLocaleString()});});
+      const mesh=await buildPreviewMesh(grid,signal,(done,total)=>{if(!signal.aborted)setStatus(previous=>({...previous,message:"Building voxel faces · "+done.toLocaleString()+" / "+total.toLocaleString()}));});
       signal.throwIfAborted();
       // Retain only summary data once the mesh is ready; release dense values.
       setStatus({message:"",grid:{...grid,values:new Uint32Array(0),palette:[]},mesh});
@@ -77,14 +85,14 @@ function ViewCanvas({status,frame,offset=0,grid=true,cameraKey=0}:{status:Status
  <Canvas key={cameraKey} frameloop="demand" fallback={<p className="viewer-loading">3D needs WebGL. The exact export remains available.</p>} dpr={[1,1.5]} gl={{antialias:true,powerPreference:"high-performance",logarithmicDepthBuffer:true}} style={{width:"100%",height:"100%"}}>
   <color attach="background" args={["#9ed0ed"]}/><ambientLight intensity={1.3}/><directionalLight position={[12,22,8]} intensity={1.7}/><directionalLight position={[-12,10,-8]} intensity={.5}/>
   <PerspectiveCamera makeDefault position={[distance*.85,distance*.7,distance]} fov={44} near={.1} far={Math.max(2000,distance*10)}/>
-  {status.mesh&&<SceneMeshes mesh={status.mesh} offset={offset}/>}
+  {status.mesh?<SceneMeshes mesh={status.mesh} offset={offset}/>:<mesh position={[0,offset,0]}><boxGeometry args={[...frame]}/><meshBasicMaterial color="#527a54" wireframe transparent opacity={.35}/></mesh>}
   {grid&&<Grid position={[0,offset-size[1]/2-.05,0]} args={[Math.max(frame[0],20),Math.max(frame[2],20)]} cellSize={Math.max(1,status.mesh?.step??1)} sectionSize={Math.max(10,(status.mesh?.step??1)*10)} cellColor="#739eaf" sectionColor="#678d9e" fadeDistance={distance*2.5} infiniteGrid/>}
   <OrbitControls makeDefault enableDamping minDistance={.3} maxDistance={distance*7}/>
  </Canvas>
  <div className="region-preview-status" role="status" aria-live="polite">
-  {status.message&&<b>{status.message}</b>}
+  {status.message&&<><b>{status.message}</b>{!status.mesh&&<span>Outline shows the selection extent, not generated terrain.</span>}</>}
   {status.error&&<b className="region-preview-error">{status.error}</b>}
-  {status.grid&&<><b>{status.grid.step===1?"Block-resolution preview":`Whole-region overview · ${status.grid.step} blocks per voxel`}</b><span>{status.grid.step>1?"Coarse visual detail only; exports retain original blocks.": "Actual saved block coordinates; materials and some shapes are approximate."}</span>{status.grid.unreadable>0&&<span>{status.grid.unreadable.toLocaleString()} unreadable saved records omitted from preview.</span>}{status.grid.savedPositions<status.grid.size[0]*status.grid.size[1]*status.grid.size[2]&&<span>Unstored positions remain empty in this preview.</span>}{status.mesh?.faces===0&&<span>No non-air blocks in this height range.</span>}</>}
+  {status.grid&&<>{status.partial&&<b>Partial preview · more terrain is loading</b>}<b>{status.grid.step===1?"Block-resolution preview":`Whole-region overview · ${status.grid.step} blocks per voxel`}</b><span>{status.grid.step>1?"Coarse visual detail only; exports retain original blocks.": "Actual saved block coordinates; materials and some shapes are approximate."}</span>{status.grid.unreadable>0&&<span>{status.grid.unreadable.toLocaleString()} unreadable saved records omitted from preview.</span>}{!status.partial&&status.grid.savedPositions<status.grid.size[0]*status.grid.size[1]*status.grid.size[2]&&<span>Unstored positions remain empty in this preview.</span>}{status.mesh?.faces===0&&<span>No non-air blocks in this height range.</span>}</>}
  </div>
  </>;
 }
@@ -98,7 +106,7 @@ export default function Viewer({structure,layer,range,grid=true,cameraKey=0}:{st
  * region's volume instead of imposing the native single-file size constraint. */
 export function RegionViewer({dimension,bounds,crop,grid=true,cameraKey=0}:{dimension:WorldDimension;bounds:Bounds;crop:HeightRange;grid?:boolean;cameraKey?:number}){
  const low=crop[0],high=crop[1];
- const source=useMemo<GridSource>(()=>(signal,step,progress)=>readPreviewGrid(dimension,{...bounds,minY:low,maxY:high},signal,progress,step),[dimension,bounds,low,high]);
+ const source=useMemo<GridSource>(()=>(signal,step,progress,partial)=>readPreviewGrid(dimension,{...bounds,minY:low,maxY:high},signal,progress,step,partial),[dimension,bounds,low,high]);
  const status=usePreview(source),frame:Vec3=[bounds.maxX-bounds.minX+1,bounds.maxY-bounds.minY+1,bounds.maxZ-bounds.minZ+1];
  return <ViewCanvas status={status} frame={frame} offset={(low+high-bounds.minY-bounds.maxY)/2} grid={grid} cameraKey={cameraKey}/>;
 }
