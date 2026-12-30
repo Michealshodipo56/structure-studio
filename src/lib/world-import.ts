@@ -38,8 +38,8 @@ export async function prepareDroppedDirectory(root:Entry):Promise<WorldImport>{
     count(depth);
     const path=parent?parent+"/"+entry.name:entry.name;
     if(entry.isFile&&entry.file){
-      // Only obtain File objects for database entries. No unrelated file content is accessed.
-      if(path.split("/").at(-2)?.toLowerCase()==="db"){
+      // Only obtain database and world-generation metadata File objects.
+      if(path.split("/").at(-2)?.toLowerCase()==="db"||["level.dat","world_behavior_packs.json"].includes(entry.name.toLowerCase())){
         const file=await new Promise<File>((ok,fail)=>entry.file!(ok,fail));
         files.push({path,file});
       }
@@ -64,7 +64,7 @@ export async function preparePickedDirectory(root:ReadFolder):Promise<WorldImpor
     const path=parent?parent+"/"+entry.name:entry.name;
     if(entry.kind==="directory"){
       for await(const child of entry.values())await visit(child,path,depth+1);
-    }else if(path.split("/").at(-2)?.toLowerCase()==="db"){
+    }else if(path.split("/").at(-2)?.toLowerCase()==="db"||["level.dat","world_behavior_packs.json"].includes(entry.name.toLowerCase())){
       files.push({path,file:await entry.getFile()});
     }
   }
