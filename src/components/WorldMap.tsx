@@ -1,103 +1,50 @@
 "use client";
-
-import {useEffect,useRef,useState} from "react";
-import type {PointerEvent} from "react";
+import {useCallback,useEffect,useRef,useState} from "react";
+import type {PointerEvent,KeyboardEvent} from "react";
 import type {Bounds,WorldDimension} from "@/lib/world";
+import {selectionBounds,type MapPoint} from "@/lib/map-selection";
 
-const W=800,H=520;
-type Point={x:number;z:number};
-type View={x:number;z:number;scale:number};
-function center(dim:WorldDimension):View{
-  const b=dim.bounds;
-  return {x:(b.minX+b.maxX+1)/2,z:(b.minZ+b.maxZ+1)/2,scale:Math.min(16,(W-28)/(b.maxX-b.minX+1),(H-28)/(b.maxZ-b.minZ+1))};
-}
-export default function WorldMap({dimension,box,onBox}:{dimension:WorldDimension;box:Bounds;onBox:(box:Bounds)=>void}){
-  const cv=useRef<HTMLCanvasElement>(null);
-  const [view,setView]=useState(()=>center(dimension)),[anchor,setAnchor]=useState<Point|null>(null),
-    [hover,setHover]=useState<Point|null>(null),[mode,setMode]=useState<"select"|"pan">("select");
-  const drag=useRef<{x:number;y:number;view:View}|null>(null);
-  const b=dimension.bounds;
-  const tiles=useRef(new Map<WorldDimension["columns"][number],HTMLCanvasElement>());
-  useEffect(()=>{setView(center(dimension));setAnchor(null);setHover(null);tiles.current.clear();},[dimension]);
-  function tile(c:WorldDimension["columns"][number]){
-    const cached=tiles.current.get(c);
-    if(cached)return cached;
-    const canvas=document.createElement("canvas");canvas.width=canvas.height=16;
-    const context=canvas.getContext("2d");
-    if(context){
-      const pixels=context.createImageData(16,16);
-      for(let z=0;z<16;z++)for(let x=0;x<16;x++){
-        const index=x*16+z,color=c.colors[index];
-        if(!color)continue;
-        const offset=(z*16+x)*4,shade=Math.max(.7,Math.min(1.27,1+(c.heights[index]-64)*.003));
-        pixels.data[offset]=(color>>16&255)*shade; pixels.data[offset+1]=(color>>8&255)*shade;
-        pixels.data[offset+2]=(color&255)*shade; pixels.data[offset+3]=255;
-      }
-      context.putImageData(pixels,0,0);
-    }
-    if(tiles.current.size>=512)tiles.current.delete(tiles.current.keys().next().value!);
-    tiles.current.set(c,canvas);
-    return canvas;
-  }
-  useEffect(()=>{
-    const ctx=cv.current?.getContext("2d"); if(!ctx)return;
-    ctx.fillStyle="#1b3024";ctx.fillRect(0,0,W,H);
-    const {scale,x,z}=view, px=(vx:number)=>(vx-x)*scale+W/2, py=(vz:number)=>(vz-z)*scale+H/2;
-    ctx.imageSmoothingEnabled=false;
-    for(const column of dimension.columns){
-      const left=px(column.x*16),top=py(column.z*16),d=16*scale;
-      if(left>W||top>H||left+d<0||top+d<0)continue;
-      if(scale<0.5){
-        const color=column.colors[136]||column.colors.find(Boolean);
-        if(!color)continue;
-        ctx.fillStyle="#"+color.toString(16).padStart(6,"0");
-        ctx.fillRect(left,top,Math.max(1,d),Math.max(1,d));
-      }else ctx.drawImage(tile(column),left,top,d,d);
-    }
-    const r=anchor&&hover ? {minX:Math.min(anchor.x,hover.x),maxX:Math.max(anchor.x,hover.x),minZ:Math.min(anchor.z,hover.z),maxZ:Math.max(anchor.z,hover.z)}:box;
-    ctx.fillStyle="#c7ec8b45";ctx.strokeStyle="#d2ff9b";ctx.lineWidth=2;
-    const left=px(r.minX),top=py(r.minZ),width=(r.maxX-r.minX+1)*scale,height=(r.maxZ-r.minZ+1)*scale;
-    if(width>0&&height>0){ctx.fillRect(left,top,width,height);ctx.strokeRect(left,top,width,height);}
-    if(anchor&&!hover){ctx.fillStyle="#d2ff9b";ctx.fillRect(px(anchor.x),py(anchor.z),Math.max(3,scale),Math.max(3,scale));}
-  },[view,dimension,box,anchor,hover]);
-  function relative(e:PointerEvent<HTMLCanvasElement>){
-    const r=e.currentTarget.getBoundingClientRect();
-    return {x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height};
-  }
-  function coordinate(e:PointerEvent<HTMLCanvasElement>){
-    const p=relative(e);
-    return {x:Math.max(b.minX,Math.min(b.maxX,Math.floor((p.x-W/2)/view.scale+view.x))),
-      z:Math.max(b.minZ,Math.min(b.maxZ,Math.floor((p.y-H/2)/view.scale+view.z)))};
-  }
-  function corner(e:PointerEvent<HTMLCanvasElement>){
-    if(mode==="pan"){const p=relative(e);drag.current={...p,view};e.currentTarget.setPointerCapture(e.pointerId);return;}
-    const point=coordinate(e);
-    if(!anchor){setAnchor(point);setHover(null);return;}
-    const next={...box,minX:Math.min(point.x,anchor.x),maxX:Math.max(point.x,anchor.x),minZ:Math.min(point.z,anchor.z),maxZ:Math.max(point.z,anchor.z)};
-    let floor=Infinity,ceiling=-Infinity;
-    for(const c of dimension.columns) if(c.x*16<=next.maxX&&c.x*16+15>=next.minX&&c.z*16<=next.maxZ&&c.z*16+15>=next.minZ){
-      for(let x=Math.max(0,next.minX-c.x*16);x<=Math.min(15,next.maxX-c.x*16);x++)for(let z=Math.max(0,next.minZ-c.z*16);z<=Math.min(15,next.maxZ-c.z*16);z++){
-        const height=c.heights[x*16+z];if(height!==-32768){floor=Math.min(floor,height);ceiling=Math.max(ceiling,height);}
-      }
-    }
-    if(Number.isFinite(floor)){next.minY=Math.max(b.minY,ceiling-247,floor-8);next.maxY=Math.min(b.maxY,ceiling+8);}
-    onBox(next);setAnchor(null);setHover(null);
-  }
-  function move(e:PointerEvent<HTMLCanvasElement>){
-    if(drag.current){const p=relative(e),s=drag.current;setView({...s.view,x:s.view.x+(s.x-p.x)/s.view.scale,z:s.view.z+(s.y-p.y)/s.view.scale});}
-    else if(anchor&&e.pointerType==="mouse")setHover(coordinate(e));
-  }
-  return <div className="map-panel">
-    <div className="map-toolbar" aria-label="Map tools">
-      <button aria-pressed={mode==="select"} onClick={()=>setMode("select")}>Select area</button>
-      <button aria-pressed={mode==="pan"} onClick={()=>setMode("pan")}>Pan map</button>
-      <button aria-label="Zoom in" onClick={()=>setView(v=>({...v,scale:Math.min(48,v.scale*1.6)}))}>＋</button>
-      <button aria-label="Zoom out" onClick={()=>setView(v=>({...v,scale:Math.max(center(dimension).scale/2,v.scale/1.6)}))}>−</button>
-      <button onClick={()=>{setView(center(dimension));setAnchor(null);setHover(null);}}>Fit world</button>
-    </div>
-    <canvas ref={cv} width={W} height={H} aria-label="Top-down map of saved terrain. Numeric selection controls follow the map."
-      data-map-mode={mode} onPointerDown={corner} onPointerMove={move} onPointerUp={()=>drag.current=null}
-      onPointerCancel={()=>drag.current=null} onLostPointerCapture={()=>drag.current=null}/>
-    <p role="status">{mode==="pan"?"Drag to pan.":anchor?"Tap the opposite corner.":"Tap two opposite corners, or enter exact coordinates below."} Map axes: right = +X, down = +Z.</p>
-  </div>;
+type Point={x:number;y:number};type View={x:number;z:number;scale:number};type Size={w:number;h:number};
+type Gesture={kind:'pan';point:Point;view:View}|{kind:'select';start:Point;anchor:MapPoint;editing:boolean}|{kind:'pinch';distance:number;center:Point;view:View};
+const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y),mid=(a:Point,b:Point)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+const fit=(dim:WorldDimension,s:Size):View=>({x:(dim.bounds.minX+dim.bounds.maxX+1)/2,z:(dim.bounds.minZ+dim.bounds.maxZ+1)/2,scale:Math.max(.0001,Math.min(24,(s.w-70)/(dim.bounds.maxX-dim.bounds.minX+1),(s.h-70)/(dim.bounds.maxZ-dim.bounds.minZ+1)))});
+const clamp=(n:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,n));
+export default function WorldMap({dimension,box,selected,onBox,onClear,children}:{dimension:WorldDimension;box:Bounds;selected:boolean;onBox:(box:Bounds)=>void;onClear:()=>void;children?:React.ReactNode}){
+ const cv=useRef<HTMLCanvasElement>(null),stage=useRef<HTMLDivElement>(null);
+ const [size,setSize]=useState<Size>({w:800,h:520}),[view,setView]=useState(()=>fit(dimension,{w:800,h:520}));
+ const [anchor,setAnchor]=useState<MapPoint|null>(null),[hover,setHover]=useState<MapPoint|null>(null),[cursor,setCursor]=useState<MapPoint|null>(null),[mode,setMode]=useState<'select'|'pan'>('select');
+ const firstResize=useRef(true),tiles=useRef(new Map<WorldDimension['columns'][number],HTMLCanvasElement>()),gesture=useRef<Gesture|null>(null),pointers=useRef(new Map<number,Point>()),suppressTap=useRef(false),liveView=useRef(view);
+ liveView.current=view;
+ const b=dimension.bounds;const columns=useRef(new Map<string,WorldDimension['columns'][number]>());
+ useEffect(()=>{columns.current=new Map(dimension.columns.map(c=>[`${c.x}/${c.z}`,c]));tiles.current.clear();setAnchor(null);setHover(null);firstResize.current=true;setView(fit(dimension,size));},[dimension]);
+ useEffect(()=>{const el=stage.current;if(!el)return;const ro=new ResizeObserver(([entry])=>{if(entry.contentRect.width<1||entry.contentRect.height<1)return;const next={w:Math.round(entry.contentRect.width),h:Math.round(entry.contentRect.height)};setSize(next);if(firstResize.current){firstResize.current=false;setView(fit(dimension,next));}});ro.observe(el);return()=>ro.disconnect();},[dimension]);
+ const scaleBounds=useCallback((s:Size)=>[Math.max(.000025,fit(dimension,s).scale/4),80] as const,[dimension]);
+ const zoom=useCallback((factor:number,point?:Point)=>{setView(v=>{const [min,max]=scaleBounds(size),scale=clamp(v.scale*factor,min,max);const p=point??{x:size.w/2,y:size.h/2};return {x:v.x+(p.x-size.w/2)*(1/v.scale-1/scale),z:v.z+(p.y-size.h/2)*(1/v.scale-1/scale),scale};});},[size,scaleBounds]);
+ useEffect(()=>{const el=cv.current;if(!el)return;const wheel=(e:WheelEvent)=>{e.preventDefault();const r=el.getBoundingClientRect();zoom(Math.exp(-e.deltaY*.0016),{x:e.clientX-r.left,y:e.clientY-r.top});};el.addEventListener('wheel',wheel,{passive:false});return()=>el.removeEventListener('wheel',wheel);},[zoom]);
+ function heightAt(x:number,z:number){const c=columns.current.get(`${Math.floor(x/16)}/${Math.floor(z/16)}`);const h=c?.heights[((x%16+16)%16)*16+((z%16+16)%16)];return h===undefined||h===-32768?null:h;}
+ function tile(c:WorldDimension['columns'][number]){const existing=tiles.current.get(c);if(existing)return existing;const out=document.createElement('canvas');out.width=out.height=64;const ctx=out.getContext('2d');if(ctx){const data=ctx.createImageData(64,64);for(let z=0;z<16;z++)for(let x=0;x<16;x++){const index=x*16+z,color=c.colors[index];if(!color)continue;const wx=c.x*16+x,wz=c.z*16+z,h=c.heights[index],nw=heightAt(wx-1,wz-1)??h;const relief=clamp(1+(h-nw)*.045,.70,1.2);for(let pz=0;pz<4;pz++)for(let px=0;px<4;px++){const mix=((Math.imul(wx*4+px,73856093)^Math.imul(wz*4+pz,19349663))>>>0)%19;const shade=relief*(.91+mix*.01)*(px===0||pz===0?.96:1);const at=((z*4+pz)*64+x*4+px)*4;data.data[at]=(color>>16&255)*shade;data.data[at+1]=(color>>8&255)*shade;data.data[at+2]=(color&255)*shade;data.data[at+3]=255;}}ctx.putImageData(data,0,0);}if(tiles.current.size>=512)tiles.current.delete(tiles.current.keys().next().value!);tiles.current.set(c,out);return out;}
+ function screen(p:MapPoint,v=view){return {x:(p.x-v.x)*v.scale+size.w/2,y:(p.z-v.z)*v.scale+size.h/2};}
+ function coord(p:Point,v=view):MapPoint{return{x:clamp(Math.floor((p.x-size.w/2)/v.scale+v.x),b.minX,b.maxX),z:clamp(Math.floor((p.y-size.h/2)/v.scale+v.z),b.minZ,b.maxZ)};}
+ useEffect(()=>{const el=cv.current,ctx=el?.getContext('2d');if(!el||!ctx)return;const dpr=Math.min(2,window.devicePixelRatio||1);el.width=Math.round(size.w*dpr);el.height=Math.round(size.h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#172a23';ctx.fillRect(0,0,size.w,size.h);ctx.imageSmoothingEnabled=false;
+  // Draw only the saved, visible terrain; dark areas are unmapped, never fabricated.
+  const grid=16*view.scale;if(grid>=10){ctx.strokeStyle='#304439';ctx.lineWidth=1;ctx.beginPath();const x0=((size.w/2-view.x*view.scale)%grid+grid)%grid,y0=((size.h/2-view.z*view.scale)%grid+grid)%grid;for(let x=x0;x<size.w;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,size.h)}for(let y=y0;y<size.h;y+=grid){ctx.moveTo(0,y);ctx.lineTo(size.w,y)}ctx.stroke();}
+  for(const c of dimension.columns){const {x:left,y:top}=screen({x:c.x*16,z:c.z*16}),d=16*view.scale;if(left>size.w||top>size.h||left+d<0||top+d<0)continue;if(view.scale<.38){const i=c.colors[136]?136:c.colors.findIndex(Boolean);if(i<0)continue;ctx.fillStyle='#'+c.colors[i].toString(16).padStart(6,'0');ctx.fillRect(left,top,Math.max(1,d),Math.max(1,d));}else ctx.drawImage(tile(c),left,top,d,d);}
+  const pending=anchor&&hover?{minX:Math.min(anchor.x,hover.x),maxX:Math.max(anchor.x,hover.x),minZ:Math.min(anchor.z,hover.z),maxZ:Math.max(anchor.z,hover.z)}:null;const r=pending??(selected?box:null);
+  if(r){const {x:left,y:top}=screen({x:r.minX,z:r.minZ}),{x:right,y:bottom}=screen({x:r.maxX+1,z:r.maxZ+1});const w=right-left,h=bottom-top;if(w>0&&h>0){ctx.fillStyle='rgba(245,224,109,.18)';ctx.fillRect(left,top,w,h);ctx.strokeStyle='#ffd365';ctx.lineWidth=2.5;ctx.strokeRect(left,top,w,h);for(const [x,y] of [[left,top],[right,top],[left,bottom],[right,bottom]]){ctx.fillStyle='#233628';ctx.fillRect(x-7,y-7,14,14);ctx.strokeStyle='#fff6cb';ctx.lineWidth=2;ctx.strokeRect(x-6,y-6,12,12);}}}
+  if(anchor&&!hover){const p=screen(anchor);ctx.fillStyle='#ffd365';ctx.fillRect(p.x-4,p.y-4,Math.max(8,view.scale),Math.max(8,view.scale));}
+ },[dimension,view,size,box,selected,anchor,hover]);
+ function relative(e:PointerEvent<HTMLCanvasElement>){const r=e.currentTarget.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
+ function cornerAnchor(p:Point):MapPoint|null {if(!selected)return null;const corners=[{x:box.minX,z:box.minZ},{x:box.maxX+1,z:box.minZ},{x:box.minX,z:box.maxZ+1},{x:box.maxX+1,z:box.maxZ+1}];const i=corners.findIndex(c=>dist(screen(c),p)<14);if(i<0)return null;return[{x:box.maxX,z:box.maxZ},{x:box.minX,z:box.maxZ},{x:box.maxX,z:box.minZ},{x:box.minX,z:box.minZ}][i];}
+ function down(e:PointerEvent<HTMLCanvasElement>){if(e.button===2)return;const p=relative(e);pointers.current.set(e.pointerId,p);e.currentTarget.setPointerCapture(e.pointerId);if(pointers.current.size===2){const [a,b]=[...pointers.current.values()];gesture.current={kind:'pinch',distance:Math.max(1,dist(a,b)),center:mid(a,b),view:liveView.current};suppressTap.current=true;setAnchor(null);setHover(null);return;}if(pointers.current.size>2)return;
+  suppressTap.current=false;if(mode==='pan'||e.button===1||e.altKey){gesture.current={kind:'pan',point:p,view:liveView.current};return;}
+  const hit=cornerAnchor(p),point=coord(p);gesture.current={kind:'select',start:p,anchor:hit??anchor??point,editing:!!hit};if(hit){setAnchor(hit);setHover(point);}}
+ function move(e:PointerEvent<HTMLCanvasElement>){const p=relative(e);setCursor(coord(p));if(pointers.current.has(e.pointerId))pointers.current.set(e.pointerId,p);const g=gesture.current;if(g?.kind==='pinch'&&pointers.current.size>=2){const [a,b]=[...pointers.current.values()],c=mid(a,b),[min,max]=scaleBounds(size),scale=clamp(g.view.scale*dist(a,b)/g.distance,min,max);setView({scale,x:g.view.x+(g.center.x-size.w/2)/g.view.scale-(c.x-size.w/2)/scale,z:g.view.z+(g.center.y-size.h/2)/g.view.scale-(c.y-size.h/2)/scale});}else if(g?.kind==='pan'){setView({...g.view,x:g.view.x+(g.point.x-p.x)/g.view.scale,z:g.view.z+(g.point.y-p.y)/g.view.scale});}else if(g?.kind==='select'&&(dist(g.start,p)>4||g.editing)){setAnchor(g.anchor);setHover(coord(p));}else if(anchor&&pointers.current.size===0)setHover(coord(p));}
+ function up(e:PointerEvent<HTMLCanvasElement>,cancel=false){const g=gesture.current,p=relative(e);pointers.current.delete(e.pointerId);if(g?.kind==='pinch'||suppressTap.current){if(pointers.current.size===0){gesture.current=null;suppressTap.current=false;}return;}gesture.current=null;if(cancel){setAnchor(null);setHover(null);return;}if(g?.kind!=='select')return;if(g.editing&&dist(g.start,p)<=4){setAnchor(null);setHover(null);return;}const point=coord(p);if(g.editing||dist(g.start,p)>4||anchor){onBox(selectionBounds(dimension,g.anchor,point,box));setAnchor(null);setHover(null);}else{setAnchor(point);setHover(null);}}
+ function chooseMode(next:'select'|'pan'){setMode(next);setAnchor(null);setHover(null);}
+ function key(e:KeyboardEvent<HTMLCanvasElement>){const delta=60/view.scale;if(e.key==='Escape'){setAnchor(null);setHover(null);return;}if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','=','-'].includes(e.key)){e.preventDefault();if(e.key==='+'||e.key==='=')zoom(1.4);else if(e.key==='-')zoom(1/1.4);else setView(v=>({...v,x:v.x+(e.key==='ArrowLeft'?-delta:e.key==='ArrowRight'?delta:0),z:v.z+(e.key==='ArrowUp'?-delta:e.key==='ArrowDown'?delta:0)}));}}
+ const h=cursor?heightAt(cursor.x,cursor.z):null;
+ return <div className="immersive-map" ref={stage}><canvas ref={cv} tabIndex={0} aria-label="Top-down Minecraft world map. Drag or tap two corners to select a build; arrow keys pan, plus and minus zoom." data-map-mode={mode} onPointerDown={down} onPointerMove={move} onPointerUp={e=>up(e)} onPointerCancel={e=>up(e,true)} onLostPointerCapture={e=>{if(pointers.current.has(e.pointerId))up(e,true);}} onPointerLeave={()=>setCursor(null)} onKeyDown={key}/>
+ <div className="map-hud"><div className="hud-kicker">Overhead view <span>+X → · +Z ↓</span></div><div className="hud-coordinates">{cursor?`X ${cursor.x} · Y ${h??'—'} · Z ${cursor.z}`:'Move over the map'}</div><div className="hud-help">{mode==='pan'?'Drag to move around the world.':anchor?'Choose the opposite corner.':selected?'Drag a corner to resize, or select another area.':'Drag a rectangle or tap two opposite corners.'}</div></div>
+ <div className="map-dock" aria-label="Map tools"><div className="map-dock-controls"><button type="button" aria-pressed={mode==='select'} onClick={()=>chooseMode('select')} title="Select rectangle">▧ <span>Select</span></button><button type="button" aria-pressed={mode==='pan'} onClick={()=>chooseMode('pan')} title="Pan map">✥ <span>Pan</span></button><button aria-label="Zoom out" onClick={()=>zoom(1/1.6)}>−</button><button aria-label="Zoom in" onClick={()=>zoom(1.6)}>+</button><button onClick={()=>{setView(fit(dimension,size));setAnchor(null);setHover(null);}}>Fit</button>{selected&&<button onClick={()=>{onClear();setAnchor(null);setHover(null);}}>Clear</button>}</div>{children}</div>
+ </div>;
 }
