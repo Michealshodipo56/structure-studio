@@ -143,8 +143,8 @@ class TerrainCache {
       let encoded:Uint8Array;
       if(value.file.readRange)encoded=await value.file.readRange(offset,size+5);
       else{
-        if(this.archiveFile!==value.file){this.archiveFile=null;this.archiveBytes=null;const file=await value.file.read();this.archiveFile=value.file;this.archiveBytes=file;}
-        encoded=this.archiveBytes!.subarray(offset,offset+size+5);
+        const archive=this.archiveFile===value.file&&this.archiveBytes?this.archiveBytes:await value.file.read();
+        this.archiveFile=value.file;this.archiveBytes=archive;encoded=archive.subarray(offset,offset+size+5);
       }
       // Copy the decoded buffer so uncompressed blocks don't retain an entire table.
       if(encoded.length!==size+5||dataView(encoded).getUint32(size+1,true)!==value.block.crc)throw new Error("The world file changed after indexing. Reopen the world.");
@@ -153,7 +153,7 @@ class TerrainCache {
         const key=this.blocks.keys().next().value!;
         this.bytes-=this.blocks.get(key)!.length;this.blocks.delete(key);
       }
-      this.blocks.set(value.block,data);this.bytes+=data.length;
+      const prior=this.blocks.get(value.block);if(prior)this.bytes-=prior.length;this.blocks.set(value.block,data);this.bytes+=data.length;
     }
     if(value.offset<0||value.offset+value.length>data.length)throw new Error("Invalid indexed terrain record");
     return data.subarray(value.offset,value.offset+value.length);

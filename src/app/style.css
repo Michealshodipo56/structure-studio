@@ -39,3 +39,10 @@
 .import-progress{color:#49653e;font-size:13px;display:flex;align-items:center;gap:9px}.import-spinner{width:15px;height:15px;border:2px solid #c1d2b4;border-top-color:#56813e;border-radius:50%;animation:import-spin .75s linear infinite}@keyframes import-spin{to{transform:rotate(360deg)}}
 .import-error{padding:12px;background:#f8e8d8;border-radius:8px;color:#793e23;line-height:1.55;font-size:13px}
 @media(max-width:480px){.import-body{padding:18px}.import-heading h2{font-size:29px}.import-drop{padding:20px 10px}.import-selection{padding:12px;gap:8px}.import-selection .import-selected-icon{width:39px;height:39px}.import-footer>div{width:100%;margin:0;flex-wrap:nowrap}.import-footer>div button{flex:1}.import-actions .button,.import-actions .outline{padding:10px 11px}}
+
+/* Terrain and interaction are independent canvases: cursor/selection updates never
+   repaint the terrain. The canvas under the pointer layer stays non-interactive. */
+.immersive-map .map-terrain-layer,.immersive-map .map-interaction-layer{position:absolute;inset:0}
+.immersive-map .map-terrain-layer{pointer-events:none}
+.section-chooser{z-index:6}
+.section-chooser .editor-primary{width:100%;margin-top:10px}
