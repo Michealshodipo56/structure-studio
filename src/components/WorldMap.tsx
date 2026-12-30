@@ -24,6 +24,7 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
  const cv=useRef<HTMLCanvasElement>(null),stage=useRef<HTMLDivElement>(null),terrain=useRef<HTMLCanvasElement>(null);
  const [size,setSize]=useState<Size>({w:800,h:520}),[view,setView]=useState(()=>openingView(dimension,{w:800,h:520}));
  const [anchor,setAnchor]=useState<MapPoint|null>(null),[hover,setHover]=useState<MapPoint|null>(null),[cursor,setCursor]=useState<MapPoint|null>(null),[mode,setMode]=useState<'select'|'pan'>('select');
+ const overview=useRef<{dimension:WorldDimension;pages:{x:number;z:number;canvas:HTMLCanvasElement}[]}|null>(null);
  const firstResize=useRef(true),tiles=useRef(new Map<Column,{base?:HTMLCanvasElement;detail?:HTMLCanvasElement}>()),surfaces=useRef(new Map<Column,true>()),gesture=useRef<Gesture|null>(null),pointers=useRef(new Map<number,Point>()),suppressTap=useRef(false),liveView=useRef(view);
  const cursorFrame=useRef<number|null>(null),latestCursor=useRef<MapPoint|null>(null),pendingView=useRef<number|null>(null),[version,setVersion]=useState(0),[loading,setLoading]=useState(0);
  const scheduleView=useCallback((update:(v:View)=>View)=>{liveView.current=update(liveView.current);if(pendingView.current===null)pendingView.current=requestAnimationFrame(()=>{pendingView.current=null;setView(liveView.current);});},[]);
@@ -37,6 +38,7 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
   if(e.ctrlKey||e.metaKey)zoom(Math.exp(-e.deltaY*factor*.002),{x:e.clientX-r.left,y:e.clientY-r.top});
   else scheduleView(v=>({...v,x:v.x+(e.shiftKey&&!e.deltaX?e.deltaY:e.deltaX)*factor/v.scale,z:v.z+(e.shiftKey?0:e.deltaY)*factor/v.scale}));
  };el.addEventListener('wheel',wheel,{passive:false});return()=>el.removeEventListener('wheel',wheel);},[zoom,size,scheduleView]);
+ function nameAt(x:number,z:number){const c=columns.get(Math.floor(x/16)+"/"+Math.floor(z/16));return c?.names?.[((x%16+16)%16)*16+((z%16+16)%16)];}
  function heightAt(x:number,z:number){const c=columns.get(Math.floor(x/16)+'/'+Math.floor(z/16));const h=c?.heights[((x%16+16)%16)*16+((z%16+16)%16)];return h===undefined||h===-32768?null:h;}
  function tile(c:Column,detail:boolean){
   let pair=tiles.current.get(c);const key=detail?'detail':'base';if(pair?.[key])return pair[key]!;
@@ -82,12 +84,22 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
  useEffect(()=>{const el=terrain.current,ctx=el?.getContext('2d');if(!el||!ctx)return;const dpr=Math.min(1.5,window.devicePixelRatio||1),w=Math.round(size.w*dpr),h=Math.round(size.h*dpr);if(el.width!==w||el.height!==h){el.width=w;el.height=h;}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#172a23';ctx.fillRect(0,0,size.w,size.h);ctx.imageSmoothingEnabled=false;
   const grid=16*view.scale;if(grid>=16){ctx.strokeStyle='#2a3c32';ctx.lineWidth=1;ctx.beginPath();const x0=((size.w/2-view.x*view.scale)%grid+grid)%grid,y0=((size.h/2-view.z*view.scale)%grid+grid)%grid;for(let x=x0;x<size.w;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,size.h)}for(let y=y0;y<size.h;y+=grid){ctx.moveTo(0,y);ctx.lineTo(size.w,y)}ctx.stroke();}
   const d=16*view.scale;
+  // A coarse atlas replaces tens of thousands of fillRect calls at world scale.
+  // Its pixels are saved chunk coverage only, not guessed terrain.
+  if(!detailed){
+   if(overview.current?.dimension!==dimension){
+    const pages=new Map<string,{x:number;z:number;cells:number[]}>();
+    for(const c of dimension.columns){const x=Math.floor(c.x/64),z=Math.floor(c.z/64),key=x+'/'+z;let page=pages.get(key);if(!page){if(pages.size===1024){pages.clear();break;}page={x,z,cells:[]};pages.set(key,page);}page.cells.push((c.z-z*64)*64+c.x-x*64);}
+    overview.current={dimension,pages:[...pages.values()].map(p=>{const canvas=document.createElement('canvas');canvas.width=canvas.height=64;const g=canvas.getContext('2d')!;const data=g.createImageData(64,64);for(const i of p.cells){const at=i*4;data.data[at]=82;data.data[at+1]=105;data.data[at+2]=75;data.data[at+3]=255;}g.putImageData(data,0,0);return {x:p.x,z:p.z,canvas};})};
+   }
+   if(overview.current.pages.length){for(const p of overview.current.pages){const {x:left,y:top}=screen({x:p.x*1024,z:p.z*1024}),span=1024*view.scale;if(left+span>=0&&top+span>=0&&left<=size.w&&top<=size.h)ctx.drawImage(p.canvas,left,top,span,span);}return;}
+  }
   for(const c of visible){const {x:left,y:top}=screen({x:c.x*16,z:c.z*16});
    if(c.surfaceState==="unreadable"||!c.colors.length){ctx.fillStyle=c.surfaceState==='unreadable'?'#825644':'#52694b';ctx.fillRect(Math.floor(left),Math.floor(top),Math.max(1,Math.ceil(d)),Math.max(1,Math.ceil(d)));continue;}
    if(view.scale<.38){const i=c.colors[136]?136:c.colors.findIndex(Boolean);if(i<0){ctx.fillStyle='#364e40';}else ctx.fillStyle='#'+c.colors[i].toString(16).padStart(6,'0');ctx.fillRect(left,top,Math.max(1,d),Math.max(1,d));}
    else {ctx.fillStyle="#364e40";ctx.fillRect(left,top,d,d);ctx.drawImage(tile(c,view.scale>=8),left,top,d,d);}
   }
- },[visible,view,size,version]);
+ },[visible,view,size,version,detailed]);
  useEffect(()=>{const el=cv.current,ctx=el?.getContext('2d');if(!el||!ctx)return;
   const dpr=Math.min(1.5,window.devicePixelRatio||1),w=Math.round(size.w*dpr),h=Math.round(size.h*dpr);if(el.width!==w||el.height!==h){el.width=w;el.height=h;}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,size.w,size.h);
   const pending=anchor&&hover?{minX:Math.min(anchor.x,hover.x),maxX:Math.max(anchor.x,hover.x),minZ:Math.min(anchor.z,hover.z),maxZ:Math.max(anchor.z,hover.z)}:null;const r=pending??(selected?box:null);
@@ -104,9 +116,9 @@ export default function WorldMap({dimension,box,selected,onBox,onClear,children}
  function up(e:PointerEvent<HTMLCanvasElement>,cancel=false){const g=gesture.current,p=relative(e);pointers.current.delete(e.pointerId);if(g?.kind==='pinch'||suppressTap.current){if(pointers.current.size===0){gesture.current=null;suppressTap.current=false;}return;}gesture.current=null;if(cancel){setAnchor(null);setHover(null);return;}if(g?.kind!=='select')return;if(g.editing&&dist(g.start,p)<=4){setAnchor(null);setHover(null);return;}const point=coord(p);if(g.editing||dist(g.start,p)>4||anchor){onBox(selectionBounds(dimension,g.anchor,point,box));setAnchor(null);setHover(null);}else{setAnchor(point);setHover(null);}}
  function chooseMode(next:'select'|'pan'){setMode(next);setAnchor(null);setHover(null);}
  function key(e:KeyboardEvent<HTMLCanvasElement>){const delta=60/view.scale;if(e.key==='Escape'){setAnchor(null);setHover(null);return;}if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','=','-'].includes(e.key)){e.preventDefault();if(e.key==='+'||e.key==='=')zoom(1.4);else if(e.key==='-')zoom(1/1.4);else scheduleView(v=>({...v,x:v.x+(e.key==='ArrowLeft'?-delta:e.key==='ArrowRight'?delta:0),z:v.z+(e.key==='ArrowUp'?-delta:e.key==='ArrowDown'?delta:0)}));}}
- const h=cursor?heightAt(cursor.x,cursor.z):null;
+ const h=cursor?heightAt(cursor.x,cursor.z):null,blockName=cursor?nameAt(cursor.x,cursor.z):undefined;
  return <div className="immersive-map" ref={stage}><canvas ref={terrain} className="map-terrain-layer" aria-hidden="true"/><canvas ref={cv} className="map-interaction-layer" tabIndex={0} aria-label="Top-down Minecraft world map. Drag or tap two corners to select a build; two-finger scroll or arrow keys pan, pinch or plus and minus zoom." data-map-mode={mode} onPointerDown={down} onPointerMove={move} onPointerUp={e=>up(e)} onPointerCancel={e=>up(e,true)} onLostPointerCapture={e=>{if(pointers.current.has(e.pointerId))up(e,true);}} onPointerLeave={()=>updateCursor(null)} onKeyDown={key}/>
- <div className="map-hud"><div className="hud-kicker">Overhead view <span>+X → · +Z ↓</span></div><div className="hud-coordinates">{cursor?`X ${cursor.x} · Y ${h??'—'} · Z ${cursor.z}`:'Move over the map'}</div><div className="hud-help">{mode==='pan'?'Drag or two-finger scroll to pan.':anchor?'Choose the opposite corner.':selected?'Drag a corner to resize, or select another area.':'Drag a rectangle or tap two opposite corners.'}</div><div className="hud-help">Pinch / Ctrl + wheel to zoom · {view.scale.toFixed(2)} px/block</div><div className="hud-help">{loading?'Loading visible terrain…':!detailed?'Saved chunk coverage · zoom in for details':'Dark areas have no saved terrain'}</div></div>
+ <div className="map-hud"><div className="hud-kicker">Overhead view <span>+X → · +Z ↓</span></div><div className="hud-coordinates">{cursor?`X ${cursor.x} · Y ${h??'—'} · Z ${cursor.z}`:'Move over the map'}</div>{blockName&&<div className="hud-help">{blockName.replace(/^minecraft:/,'').replaceAll('_',' ')}</div>}<div className="hud-help">{mode==='pan'?'Drag or two-finger scroll to pan.':anchor?'Choose the opposite corner.':selected?'Drag a corner to resize, or select another area.':'Drag a rectangle or tap two opposite corners.'}</div><div className="hud-help">Pinch / Ctrl + wheel to zoom · {view.scale.toFixed(2)} px/block</div><div className="hud-help">{loading?'Loading visible terrain…':!detailed?'Saved chunk coverage · zoom in for details':'Dark: unsaved · brown: unreadable'}</div></div>
  <div className="map-dock" aria-label="Map tools"><div className="map-dock-controls"><button type="button" aria-pressed={mode==='select'} onClick={()=>chooseMode('select')} title="Select rectangle">▧ <span>Select</span></button><button type="button" aria-pressed={mode==='pan'} onClick={()=>chooseMode('pan')} title="Pan map">✥ <span>Pan</span></button><button aria-label="Zoom out" onClick={()=>zoom(1/1.6)}>−</button><button aria-label="Zoom in" onClick={()=>zoom(1.6)}>+</button><button onClick={()=>{scheduleView(()=>fit(dimension,size));setAnchor(null);setHover(null);}}>Fit</button>{selected&&<button onClick={()=>{onClear();setAnchor(null);setHover(null);}}>Clear</button>}</div>{children}</div>
  </div>;
 }
