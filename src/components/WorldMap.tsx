@@ -41,7 +41,7 @@ export default function WorldMap({dimension,box,onBox}:{dimension:WorldDimension
   }
   useEffect(()=>{
     const ctx=cv.current?.getContext("2d"); if(!ctx)return;
-    ctx.fillStyle="#0d1720";ctx.fillRect(0,0,W,H);
+    ctx.fillStyle="#1b3024";ctx.fillRect(0,0,W,H);
     const {scale,x,z}=view, px=(vx:number)=>(vx-x)*scale+W/2, py=(vz:number)=>(vz-z)*scale+H/2;
     ctx.imageSmoothingEnabled=false;
     for(const column of dimension.columns){
