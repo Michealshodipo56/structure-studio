@@ -1,5 +1,5 @@
 import { checksum, dataView, decompress, maskedCrc, MiB, Reader } from "./binary";
-import type { LocalWorldFiles } from "./world-files";
+import type { LocalWorldFiles, WorldFile } from "./world-files";
 const decoder = new TextDecoder();
 const MAX_BLOCK = 16 * MiB;
 const MAX_RECORD = 32 * MiB;
@@ -106,16 +106,69 @@ function snappy(bytes: Uint8Array): Uint8Array {
   if (write !== n) throw new Error("Truncated Snappy block");
   return output;
 }
-async function tableBlock(bytes: Uint8Array, locator: Reader, limit: number) {
-  const offset = locator.varint(), size = locator.varint(), end = offset + size;
-  if (size > MAX_BLOCK || end + 5 > limit) throw new Error("Invalid LevelDB table block");
-  const type = bytes[end], crc = dataView(bytes).getUint32(end + 1,true);
-  if (maskedCrc(checksum(bytes.subarray(offset,end + 1))) !== crc) throw new Error("LevelDB table block failed integrity check");
-  const data = bytes.subarray(offset,end);
-  if (type === 0) return data;
-  if (type === 1) return snappy(data);
-  if (type === 2 || type === 4) return decompress(data,type === 2 ? "deflate" : "deflate-raw",MAX_BLOCK);
-  throw new Error("Unsupported LevelDB compression " + type);
+async function decodeTableBlock(bytes:Uint8Array,size:number) {
+  if(bytes.length!==size+5)throw new Error("Truncated LevelDB table block");
+  const type=bytes[size],crc=dataView(bytes).getUint32(size+1,true);
+  if(maskedCrc(checksum(bytes.subarray(0,size+1)))!==crc)throw new Error("LevelDB table block failed integrity check");
+  const data=bytes.subarray(0,size);
+  if(type===0)return data;
+  if(type===1)return snappy(data);
+  if(type===2||type===4)return decompress(data,type===2?"deflate":"deflate-raw",MAX_BLOCK);
+  throw new Error("Unsupported LevelDB compression "+type);
+}
+function handle(locator:Reader,limit:number){
+  const offset=locator.varint(),size=locator.varint();
+  if(size>MAX_BLOCK||offset+size+5>limit)throw new Error("Invalid LevelDB table block");
+  return {offset,size};
+}
+async function tableBlock(bytes:Uint8Array,locator:Reader,limit:number){
+  const {offset,size}=handle(locator,limit);
+  return decodeTableBlock(bytes.subarray(offset,offset+size+5),size);
+}
+type BlockLocation={offset:number;size:number;crc:number};
+type DeferredValue={file:WorldFile;block:BlockLocation;offset:number;length:number;cache:TerrainCache};
+type TerrainData=Uint8Array|DeferredValue;
+export type TerrainSubchunk=Omit<SubchunkRecord,"data">&{data:TerrainData};
+export type TerrainEntity=Omit<BlockEntityRecord,"data">&{data:TerrainData};
+class TerrainCache {
+  private blocks=new Map<BlockLocation,Uint8Array>();
+  private bytes=0;
+  private archiveFile:WorldFile|null=null;
+  private archiveBytes:Uint8Array|null=null;
+  async read(value:DeferredValue):Promise<Uint8Array>{
+    let data=this.blocks.get(value.block);
+    if(data){this.blocks.delete(value.block);this.blocks.set(value.block,data);}
+    else{
+      const {offset,size}=value.block;
+      let encoded:Uint8Array;
+      if(value.file.readRange)encoded=await value.file.readRange(offset,size+5);
+      else{
+        if(this.archiveFile!==value.file){this.archiveFile=null;this.archiveBytes=null;const file=await value.file.read();this.archiveFile=value.file;this.archiveBytes=file;}
+        encoded=this.archiveBytes!.subarray(offset,offset+size+5);
+      }
+      // Copy the decoded buffer so uncompressed blocks don't retain an entire table.
+      if(encoded.length!==size+5||dataView(encoded).getUint32(size+1,true)!==value.block.crc)throw new Error("The world file changed after indexing. Reopen the world.");
+      data=Uint8Array.from(await decodeTableBlock(encoded,size));
+      while(this.bytes+data.length>32*MiB&&this.blocks.size){
+        const key=this.blocks.keys().next().value!;
+        this.bytes-=this.blocks.get(key)!.length;this.blocks.delete(key);
+      }
+      this.blocks.set(value.block,data);this.bytes+=data.length;
+    }
+    if(value.offset<0||value.offset+value.length>data.length)throw new Error("Invalid indexed terrain record");
+    return data.subarray(value.offset,value.offset+value.length);
+  }
+  clear(){this.blocks.clear();this.bytes=0;this.archiveFile=null;this.archiveBytes=null;}
+}
+export async function loadTerrain<T extends TerrainSubchunk|TerrainEntity>(record:T):Promise<Omit<T,"data">&{data:Uint8Array}>{
+  const data=record.data instanceof Uint8Array?record.data:await record.data.cache.read(record.data);
+  return {...record,data};
+}
+export function terrainIsDeferred(data:TerrainData):boolean{return !(data instanceof Uint8Array);}
+export function clearTerrainCache(records:Iterable<TerrainSubchunk|TerrainEntity>){
+  const caches=new Set<TerrainCache>();
+  for(const r of records)if(!(r.data instanceof Uint8Array))caches.add(r.data.cache);
+  for(const c of caches)c.clear();
 }
 function* entries(block: Uint8Array): Generator<[Uint8Array,Uint8Array]> {
   if (block.length < 8) throw new Error("Truncated LevelDB data block");
@@ -131,20 +184,27 @@ function* entries(block: Uint8Array): Generator<[Uint8Array,Uint8Array]> {
     const value = r.slice(length); previous = key; yield [key,value];
   }
 }
-type EntryHandler = (key: Uint8Array, seq: bigint, value: Uint8Array | undefined) => void;
-async function table(bytes: Uint8Array, onEntry: EntryHandler) {
+type EntryHandler = (key: Uint8Array, seq: bigint, value: Uint8Array | undefined, location?:{file:WorldFile;block:BlockLocation;offset:number}) => void;
+async function table(bytes: Uint8Array, onEntry: EntryHandler, source?:WorldFile,signal?:AbortSignal) {
   const footer = bytes.length - 48;
   if (footer < 0 || ![0x57,0xfb,0x80,0x8b,0x24,0x75,0x47,0xdb].every((b,i) => bytes[bytes.length - 8 + i] === b))
     throw new Error("Unsupported LevelDB table footer");
   const f = new Reader(bytes.subarray(footer,footer + 40)); f.varint(); f.varint();
   const index = await tableBlock(bytes,f,footer);
+  let visitedBlocks=0;
   for (const [,handle] of entries(index)) {
-    const block = await tableBlock(bytes,new Reader(handle),footer);
+    signal?.throwIfAborted();
+    if(signal&&++visitedBlocks%128===0){await new Promise(resolve=>setTimeout(resolve,0));signal.throwIfAborted();}
+    const location = new Reader(handle);
+    const offset=location.varint(),size=location.varint();
+    if(size>MAX_BLOCK||offset+size+5>footer)throw new Error("Invalid LevelDB table block");
+    const blockLocation={offset,size,crc:dataView(bytes).getUint32(offset+size+1,true)};
+    const block=await decodeTableBlock(bytes.subarray(offset,offset+size+5),size);
     for (const [key,value] of entries(block)) {
       if (key.length < 8) throw new Error("Invalid LevelDB internal key");
       const ver = dataView(key).getBigUint64(key.length - 8,true), type = Number(ver & BigInt(255));
       if (type > 1) throw new Error("Unsupported LevelDB entry type");
-      onEntry(key.subarray(0,key.length - 8), ver >> BigInt(8),type ? value : undefined);
+      onEntry(key.subarray(0,key.length - 8), ver >> BigInt(8),type ? value : undefined,source&&type?{file:source,block:blockLocation,offset:value.byteOffset-block.byteOffset}:undefined);
     }
   }
 }
@@ -160,20 +220,30 @@ function replay(bytes: Uint8Array, onEntry: EntryHandler) {
     if (!r.done) throw new Error("Unexpected data after LevelDB write batch");
   }
 }
-export async function readTerrainDb(files: LocalWorldFiles, progress?: (message: string) => void) {
+type TerrainResult={subchunks:TerrainSubchunk[];blockEntities:TerrainEntity[]};
+type MemoryResult={subchunks:SubchunkRecord[];blockEntities:BlockEntityRecord[]};
+export function readTerrainDb(files:LocalWorldFiles,progress?: (message:string)=>void,lazy?:false):Promise<MemoryResult>;
+export function readTerrainDb(files:LocalWorldFiles,progress:((message:string)=>void)|undefined,lazy:true,signal?:AbortSignal):Promise<TerrainResult>;
+export function readTerrainDb(files:LocalWorldFiles,progress:((message:string)=>void)|undefined,lazy:boolean,signal?:AbortSignal):Promise<TerrainResult>;
+export async function readTerrainDb(files:LocalWorldFiles,progress?: (message:string)=>void,lazy=false,signal?:AbortSignal):Promise<TerrainResult> {
+  signal?.throwIfAborted();
   const current = files.get("CURRENT");
   if (!current || current.size > 1024) throw new Error("Invalid LevelDB CURRENT file");
   const name = decoder.decode(await current.read()).trim();
   const mf = /^MANIFEST-\d+$/.test(name) ? files.get(name) : undefined;
   if (!mf) throw new Error("The world database is missing its active manifest");
   const meta = manifest(await mf.read());
-  const tables = [...files].filter(([n]) => /^\d+\.(?:ldb|sst)$/.test(n));
+  const tables = new Map<number,WorldFile[]>();
+  for(const [n,file] of files)if(/^\d+\.(?:ldb|sst)$/.test(n)){const id=Number(n.split(".")[0]);const list=tables.get(id)??[];list.push(file);tables.set(id,list);}
   const journal = [...files].filter(([n]) => /^\d+\.log$/.test(n) &&
     (Number(n.split(".")[0]) === meta.previous || Number(n.split(".")[0]) >= meta.log));
-  const latest = new Map<string,{version: bigint; hit?: SubchunkRecord}>();
-  const latestEntities=new Map<string,{version:bigint;hit?:BlockEntityRecord}>();
-  let retained = 0; let legacy = 0; let entityBytes=0;
-  const collect: EntryHandler = (raw,version,value) => {
+  const latest = new Map<string,{version: bigint; hit?: TerrainSubchunk}>();
+  const latestEntities=new Map<string,{version:bigint;hit?:TerrainEntity}>();
+  let retained=0,legacy=0,entityBytes=0;
+  const cache=new TerrainCache();
+  const copyOrIndex=(value:Uint8Array,location:Parameters<EntryHandler>[3]):TerrainData=>lazy&&location?{...location,length:value.length,cache}:Uint8Array.from(value);
+  const memoryLength=(data:TerrainData|undefined)=>data instanceof Uint8Array?data.length:0;
+  const collect: EntryHandler = (raw,version,value,location) => {
     const k = subchunkKey(raw);
     if (!k) {
       const entity=blockEntityKey(raw);
@@ -181,32 +251,38 @@ export async function readTerrainDb(files: LocalWorldFiles, progress?: (message:
         const id=[entity.dimension,entity.x,entity.z].join("/");
         const old=latestEntities.get(id);
         if(old&&old.version>=version)return;
-        entityBytes+=(value?.length||0)-(old?.hit?.data.length||0);
-        if(entityBytes>16*MiB||(!old&&latestEntities.size>=20_000))throw new Error("World block data exceeds the import limit");
-        latestEntities.set(id,{version,hit:value?{...entity,data:Uint8Array.from(value)}:undefined});
+        entityBytes+=(value&&(!lazy||!location)?value.length:0)-memoryLength(old?.hit?.data);
+        if(entityBytes>32*MiB||(!old&&latestEntities.size>=(lazy?200_000:20_000)))throw new Error("World block data exceeds the import limit");
+        latestEntities.set(id,{version,hit:value?{...entity,data:copyOrIndex(value,location)}:undefined});
       }else if (value && (raw.length === 9 || raw.length === 13) && raw.at(-1) === 0x30) legacy++;
       return;
     }
     const id = [k.dimension,k.x,k.z,k.y].join("/");
     const old = latest.get(id);
     if (old && old.version >= version) return;
-    if (!old && latest.size >= 20_000) throw new Error("This world has over 20,000 terrain subchunks. Use a smaller world or area.");
-    retained += (value?.length || 0) - (old?.hit?.data.length || 0);
-    if (retained > 64 * MiB) throw new Error("This world has more than 64 MiB of terrain records.");
-    latest.set(id,{version,hit:value ? {...k,data:Uint8Array.from(value)} : undefined});
+    if (!old && latest.size >= (lazy?2_000_000:20_000)) throw new Error("This world exceeds the supported terrain index size.");
+    retained += (value&&(!lazy||!location)?value.length:0)-memoryLength(old?.hit?.data);
+    if (retained > 64 * MiB) throw new Error("The active terrain journal exceeds the 64 MiB in-memory limit. Close the world in Minecraft and export a fresh copy.");
+    latest.set(id,{version,hit:value ? {...k,data:copyOrIndex(value,location)} : undefined});
   };
   let completed = 0; const total = meta.files.size + journal.length;
   for (const [id,size] of meta.files) {
+    signal?.throwIfAborted();
     progress?.("Reading database file " + (++completed) + " / " + total);
-    const matches = tables.filter(([n]) => Number(n.split(".")[0]) === id);
-    if (matches.length !== 1 || matches[0][1].size !== size) throw new Error("Missing, duplicate or truncated active LevelDB table " + id);
-    await table(await matches[0][1].read(),collect);
+    const matches = tables.get(id)??[];
+    if (matches.length !== 1 || matches[0].size !== size) throw new Error("Missing, duplicate or truncated active LevelDB table " + id);
+    await table(await matches[0].read(),collect,lazy?matches[0]:undefined,signal);
+    if(lazy)await new Promise(resolve=>setTimeout(resolve,0));
   }
   for (const [,file] of journal) {
+    signal?.throwIfAborted();
     progress?.("Reading database file " + (++completed) + " / " + total);
     replay(await file.read(),collect);
   }
-  const subchunks = [...latest.values()].flatMap(entry => entry.hit ? [entry.hit] : []);
+  signal?.throwIfAborted();
+  const subchunks:TerrainSubchunk[]=[];
+  for(const entry of latest.values())if(entry.hit)subchunks.push(entry.hit);
+  latest.clear();
   if (!subchunks.length) throw new Error(legacy ? "This world has legacy pre-palette terrain. Re-save it in a modern Bedrock version first." : "No saved Bedrock terrain subchunks found in this world.");
   return {subchunks,blockEntities:[...latestEntities.values()].flatMap(e=>e.hit?[e.hit]:[])};
 }
