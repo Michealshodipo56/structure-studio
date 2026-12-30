@@ -1,5 +1,7 @@
 # Minecraft Structure Studio
 
+[Open the studio](https://mcstructurestudio.vercel.app)
+
 Open a supported Minecraft Bedrock world on your device, find a build on a top-down map, and save a rectangular selection as a **.mcstructure**. No account, server upload, or Oracle service is required. Use the same app to preview a structure or convert supported structure files.
 
 ## Explore and extract

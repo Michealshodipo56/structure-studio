@@ -38,11 +38,11 @@ export default function Viewer({structure,layer}:{structure:Structure,layer:numb
   },[structure,layer,sx,sy,sz]);
   const distance=Math.max(sx,sy,sz)*1.9+8;
   return <Canvas frameloop="demand" fallback={<p className="viewer-loading">3D needs WebGL. You can still inspect the dimensions and download the structure.</p>} dpr={[1,1.5]} gl={{antialias:true}} style={{width:"100%",height:"100%"}}>
-    <color attach="background" args={["#111a24"]}/>
+    <color attach="background" args={["#203024"]}/>
     <ambientLight intensity={1.8}/><directionalLight position={[12,20,8]} intensity={2.2}/>
     <PerspectiveCamera makeDefault position={[distance*.8,distance*.65,distance]} fov={45} near={0.1} far={Math.max(2000,distance*8)}/>
     {groups.map(g=><InstancedBlocks key={g.color} positions={g.positions} color={g.color}/>)}
-    <Grid position={[0,-sy/2-0.05,0]} args={[Math.max(sx,20),Math.max(sz,20)]} cellColor="#405060" sectionColor="#526878" fadeDistance={distance*3} infiniteGrid/>
+    <Grid position={[0,-sy/2-0.05,0]} args={[Math.max(sx,20),Math.max(sz,20)]} cellColor="#3f5441" sectionColor="#63765c" fadeDistance={distance*3} infiniteGrid/>
     <OrbitControls makeDefault enableDamping minDistance={1} maxDistance={distance*5}/>
   </Canvas>;
 }

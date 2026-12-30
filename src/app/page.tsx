@@ -2,12 +2,17 @@
 
 import dynamic from "next/dynamic";
 import {useEffect,useMemo,useRef,useState} from "react";
+import Image from "next/image";
 import type {Bounds,World,WorldDimension} from "@/lib/world";
 import type {OutputFormat} from "@/lib/converter";
 import {nonAir,type Structure} from "@/lib/structure";
 const Viewer=dynamic(()=>import("@/components/Viewer"),{ssr:false,loading:()=> <p className="viewer-loading">Preparing 3D preview…</p>});
 const WorldMap=dynamic(()=>import("@/components/WorldMap"),{ssr:false});
-const MODES=[["world","World Explorer"],["view","Structure Viewer"],["convert","Format Converter"]] as const;
+const MODES=[["world","World Explorer","Import a world and select a build."],["view","Structure Viewer","Inspect every block in interactive 3D."],["convert","Format Converter","Move builds between supported formats."]] as const;
+function Icon({kind,className=""}:{kind:"world"|"view"|"convert"|"upload"|"arrow"|"lock"|"folder";className?:string}){
+  const shapes={world:<><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15m6-12v15"/><path d="m5.5 12 2-2m10 4 2-2"/></>,view:<><path d="m12 3 9 5-9 5-9-5zM3 8v9l9 5 9-5V8M12 13v9"/><path d="m7.5 5.5 9 5"/></>,convert:<><path d="M5 8h15m-4-4 4 4-4 4M19 16H4m4-4-4 4 4 4"/></>,upload:<><path d="M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5"/></>,arrow:<><path d="M4 12h15m-6-6 6 6-6 6"/></>,lock:<><path d="M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3"/></>,folder:<><path d="M3 6h7l2 3h9v11H3zM3 6V4h7l2 3"/></>};
+  return <svg className={className} width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">{shapes[kind]}</svg>;
+}
 type Mode=typeof MODES[number][0];
 const fields = [["minX","X start"],["maxX","X end"],["minZ","Z start"],["maxZ","Z end"],["minY","Y bottom"],["maxY","Y top"]] as const;
 const dimensionName=(id:number)=>["Overworld","Nether","The End"][id]??"Dimension "+id;
@@ -90,6 +95,11 @@ export default function Home(){
     finally{setBusy("");}
   }
   const [showMap,setShowMap]=useState(true);
+  const [dragging,setDragging]=useState(false);
+  function scrollStudio(){document.getElementById("studio")?.scrollIntoView({behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});}
+  function openTool(next:Mode){changeMode(next);scrollStudio();}
+  function dropFile(event:React.DragEvent<HTMLElement>){event.preventDefault();setDragging(false);if(busy)return;const file=event.dataTransfer.files[0];if(!file)return;if(mode==="world")void importWorld([file],false);else void importStructure(file);}
+  const dropHandlers={onDragOver:(e:React.DragEvent<HTMLElement>)=>{e.preventDefault();if(!busy)setDragging(true);},onDragLeave:(e:React.DragEvent<HTMLElement>)=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setDragging(false);},onDrop:dropFile};
   function onCoordinates(next:Bounds){setCoords(stringBounds(next));setWorldPreview(null);setSlice(null);setError("");setNotice("");}
   const body=(value:Structure,name:string,showDownload:boolean)=><section className="workspace" aria-label="3D structure workspace">
     <div className="viewer"><Viewer structure={value} layer={slice}/><div className="viewer-label">COLOR-CODED BLOCK PREVIEW</div></div>
@@ -103,20 +113,23 @@ export default function Home(){
     </aside>
   </section>;
   return <main className="shell">
-    <header><div className="brand"><span className="mark" aria-hidden="true">▦</span><span>STRUCTURE <b>STUDIO</b></span></div><span className="version">BEDROCK TOOLKIT</span></header>
-    <section className="hero"><span className="eyebrow">MINECRAFT CREATION TOOLKIT</span>
-      <h1>Every build deserves<br/><em>another world.</em></h1>
-      <p>Open a Bedrock world, mark an area on the map, and inspect it in 3D before downloading it. Files stay on your device.</p>
+    <header className="site-header"><a className="brand" href="#top" aria-label="Structure Studio home"><Image src="/structure-mark.svg" width={48} height={48} alt=""/><span>Structure<span className="brand-accent">Studio</span><small>Minecraft creative toolkit</small></span></a><nav className="header-nav" aria-label="Main navigation"><a href="#top">Home</a><a href="#studio">Tools</a><a href="#workflow">How it works</a></nav><button className="header-cta" disabled={!!busy} onClick={()=>{openTool("world");archive.current?.click();}}>Open world <Icon kind="arrow"/></button></header>
+    <section className="hero" id="top"><div className="hero-copy"><div className="hero-kicker"><span className="pixel-dot"/> A toolkit for Minecraft builders</div>
+      <h1>Build once.<br/><em>Explore again.</em></h1>
+      <p>Bring your favorite builds beyond a single world. Explore Bedrock terrain, select the structures you love, and take them into your next adventure.</p>
+      <div className="hero-actions"><button className="button primary-launch" disabled={!!busy} onClick={()=>{openTool("world");archive.current?.click();}}>Open your world <Icon kind="arrow"/></button><button className="text-link" onClick={scrollStudio}>Explore the tools <span aria-hidden="true">↓</span></button></div><span className="privacy-line"><Icon kind="lock"/> Your files never leave your device.</span></div>
+      <div className="hero-scene" aria-hidden="true"><div className="scene-grid"/><div className="scene-sun"/><div className="voxel-cloud cloud-one"/><div className="voxel-cloud cloud-two"/><span className="scene-cube cube-one"/><span className="scene-cube cube-two"/><Image className="hero-island" src="/voxel-workshop.webp" alt="" width={1250} height={1070} unoptimized priority/><div className="scene-caption"><span className="caption-dot"/> <span><b>Overworld</b><small>Original voxel build</small></span><Icon kind="view"/></div></div>
     </section>
-    <nav className="modules" aria-label="Studio tools">{MODES.map(([id,label],i)=><button type="button" key={id} className={id===mode?"active":""} aria-pressed={mode===id} disabled={!!busy} onClick={()=>changeMode(id)}>{String(i+1).padStart(2,"0")} / {label}</button>)}</nav>
+    <section className="studio-intro" id="studio"><div><span className="section-kicker"><span className="pixel-dot"/> Your workshop</span><h2>Craft your <em>next adventure.</em></h2></div><p>Three powerful tools, one workspace. Choose how you want to work with your worlds and builds.</p></section>
+    <nav className="modules" aria-label="Studio tools">{MODES.map(([id,label,description])=><button type="button" key={id} className={id===mode?"active":""} aria-pressed={mode===id} disabled={!!busy} onClick={()=>changeMode(id)}><span className={"module-icon module-"+id}><Icon kind={id}/></span><span className="module-copy"><b>{label}</b><small>{description}</small></span><span className="module-arrow"><Icon kind="arrow"/></span></button>)}</nav>
     <input ref={archive} type="file" hidden accept=".mcworld,.zip,application/zip" onChange={e=>{const f=e.currentTarget.files?.[0];e.currentTarget.value="";if(f)void importWorld([f],false);}}/>
     <input ref={folder} type="file" hidden multiple {...{webkitdirectory:""}} onChange={e=>{const fs=Array.from(e.currentTarget.files??[]);e.currentTarget.value="";void importWorld(fs,true);}}/>
     <input ref={template} type="file" hidden accept=".mcstructure,.nbt,.json" onChange={e=>{const f=e.currentTarget.files?.[0];e.currentTarget.value="";if(f)void importStructure(f);}}/>
     {busy&&<p className="notice" role="status">{busy}</p>}{notice&&<p className="notice" role="status">{notice}</p>}{error&&<p className="notice error" role="alert">{error}</p>}
     {mode==="world"&& <>
-      {!world&&<section className="upload"><div className="upload-icon" aria-hidden="true">▧</div><h2>Open a Bedrock world</h2>
-        <p>Choose a Minecraft Bedrock .mcworld export or a world folder containing its db folder. On Android, choose the .mcworld file if folder access is unavailable.</p>
-        <div className="actions"><button className="button" disabled={!!busy} onClick={()=>archive.current?.click()}>Open .mcworld / ZIP</button><button className="outline" disabled={!!busy} onClick={()=>folder.current?.click()}>Open world folder</button></div>
+      {!world&&<section className={"upload"+(dragging?" dragging":"")} {...dropHandlers}><div className="upload-icon"><Icon kind="world"/></div><h2>Open a Bedrock world</h2>
+        <p>Drop a Minecraft Bedrock .mcworld or ZIP archive here, or open a world folder containing its db directory. On Android, use the archive option if folder access is unavailable.</p>
+        <div className="actions"><button className="button" disabled={!!busy} onClick={()=>archive.current?.click()}><Icon kind="upload"/> Open .mcworld / ZIP</button><button className="outline" disabled={!!busy} onClick={()=>folder.current?.click()}><Icon kind="folder"/> Open world folder</button></div>
         <small>Local processing · 96 MiB archive limit · Modern paletted terrain</small></section>}
       {world&&active&&coords&&<section className="world-workspace">
         <div className="world-header"><div><span className="eyebrow">01 · MAP</span><h2>{worldName}</h2></div><div className="actions">
@@ -136,9 +149,9 @@ export default function Home(){
       {worldPreview&&body(worldPreview,safeStem(worldName)+"-selection",true)}
     </>}
     {mode!=="world"&& <>
-      <section className={"upload"+(structure?" compact":"")}>
+      <section className={"upload"+(structure?" compact":"")+(dragging?" dragging":"")} {...dropHandlers}><div className="upload-icon"><Icon kind={mode==="view"?"view":"convert"}/></div>
         <h2>{mode==="view"?"Open a structure":"Convert a structure"}</h2>
-        <p>Open a Bedrock .mcstructure, a Structure Studio JSON archive, or a basic Java .nbt structure.</p>
+        <p>Drop or open a Bedrock .mcstructure, a Structure Studio JSON archive, or a basic Java .nbt structure.</p>
         <button className="button" disabled={!!busy} onClick={()=>template.current?.click()}>{structure?"Open another structure":"Select structure file"}</button>
         {mode==="convert"&&structure&&<div className="actions conversion"><label className="field">Output format<select value={target} disabled={!!busy} onChange={e=>setTarget(e.target.value as OutputFormat)}>
           <option value="bedrock">Minecraft Bedrock (.mcstructure)</option><option value="portable">Lossless portable archive (.json)</option><option value="java">Minecraft Java basic structure (.nbt)</option>
@@ -147,6 +160,7 @@ export default function Home(){
       </section>
       {structure&&body(structure,filename,mode==="view")}
     </>}
-    <footer>Built for creators. <span>Files stay on this device.</span></footer>
+    <section className="workflow" id="workflow"><div className="workflow-heading"><span className="section-kicker"><span className="pixel-dot"/> From world to build</span><h2>Keep what you create.</h2><p>Explore your own world and take a piece of it with you, without uploading your private save.</p></div><div className="workflow-steps"><article><div className="step-symbol"><Icon kind="world"/></div><b>Explore</b><p>Open your world and pick an area of terrain.</p></article><span className="step-connector" aria-hidden="true"/><article><div className="step-symbol"><Icon kind="view"/></div><b>Inspect</b><p>Rotate your selection and check its blocks and height.</p></article><span className="step-connector" aria-hidden="true"/><article><div className="step-symbol"><Icon kind="convert"/></div><b>Export</b><p>Download a supported structure file for your next world.</p></article></div></section>
+    <footer><div className="footer-brand"><Image src="/structure-mark.svg" width={32} height={32} alt=""/><b>Structure Studio</b></div><span>Independent creator tool. Not affiliated with Mojang or Microsoft.</span><span><Icon kind="lock"/> Local processing</span></footer>
   </main>;
 }
