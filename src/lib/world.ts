@@ -215,6 +215,7 @@ export async function selectWorldStructure(dim:WorldDimension,box:Bounds,signal?
     columns.push({...column,records});
   }
   for(const e of dim.blockEntities){
+    signal?.throwIfAborted();
     if(!overlaps(e))continue;
     try{blockEntities.push(await loadTerrain(e));}catch{rejected++;}
   }

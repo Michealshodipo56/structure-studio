@@ -2,7 +2,7 @@ import {isFullShape,type PreviewGrid,type PreviewMaterial,type Vec3} from "./pre
 
 export type PreviewMeshPart={position:Float32Array;normal:Float32Array;color:Float32Array;uv:Float32Array;index:Uint32Array;transparent:boolean};
 export type PreviewMesh={parts:PreviewMeshPart[];faces:number;step:number;size:Vec3};
-const TILE=16,MAX_FACES=300_000;
+const MAX_FACES=300_000,MAX_MESH_PARTS=768;
 export class PreviewBudgetError extends Error{constructor(){super("Preview geometry exceeds the mesh budget");}}
 const linear=(n:number)=>{n/=255;return n<=.04045?n/12.92:((n+.055)/1.055)**2.4;};
 function tint(p:PreviewMaterial,axis:number,sign:number){
@@ -32,6 +32,7 @@ class Builder{
 /** Greedy exposed-face meshing in bounded tiles. Shared faces are culled even
  * across tile boundaries; tiled output remains frustum-cullable in the renderer. */
 export async function buildPreviewMesh(grid:PreviewGrid,signal?:AbortSignal,onProgress?:(done:number,total:number)=>void,maxFaces=MAX_FACES):Promise<PreviewMesh>{
+ const TILE=grid.step>1?32:16;
  const {cells,size,step,values,palette}=grid,full=palette.map(p=>isFullShape(p.shape)),parts:PreviewMeshPart[]=[];
  const idAt=(x:number,y:number,z:number)=>x<0||y<0||z<0||x>=cells[0]||y>=cells[1]||z>=cells[2]?0:values[(x*cells[1]+y)*cells[2]+z];
  const coord=(p:number[])=>p.map((n,i)=>Math.min(size[i],n*step)-size[i]/2);
@@ -82,6 +83,7 @@ export async function buildPreviewMesh(grid:PreviewGrid,signal?:AbortSignal,onPr
    }
   }
   for(const b of builders){const part=b.done();if(part)parts.push(part);}
+  if(parts.length>MAX_MESH_PARTS)throw new PreviewBudgetError();
   done++;if(performance.now()-last>12||done%16===0){onProgress?.(done,tileCount);await new Promise<void>(resolve=>setTimeout(resolve,0));last=performance.now();}
  }
  signal?.throwIfAborted();onProgress?.(tileCount,tileCount);

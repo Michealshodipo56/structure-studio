@@ -22,15 +22,16 @@ function usePreview(source:GridSource){
    try{
     let step=1;
     for(;;){
-     let finalReading=false;
+     let finalReading=false;const partialAbort=new AbortController();
+     const stopPartial=()=>partialAbort.abort();signal.addEventListener("abort",stopPartial,{once:true});
      const grid=await source(signal,step,(done,total)=>{if(!signal.aborted)setStatus(previous=>({...previous,message:"Reading saved terrain · "+done.toLocaleString()+" / "+total.toLocaleString()}));},partial=>{
       // The snapshot has its own copied IDs; the full scan can continue safely.
       // Only one incomplete mesh is attempted per resolution.
-      void buildPreviewMesh(partial,signal,undefined,100_000).then(mesh=>{
+      void buildPreviewMesh(partial,partialAbort.signal,undefined,100_000).then(mesh=>{
        if(!signal.aborted&&!finalReading)setStatus(previous=>({...previous,mesh,grid:{...partial,values:new Uint32Array(0),palette:[]},partial:true}));
       }).catch(()=>{/* If the partial mesh is too complex, wait for the full adaptive result. */});
      });
-     finalReading=true;
+     finalReading=true;partialAbort.abort();signal.removeEventListener("abort",stopPartial);
      signal.throwIfAborted();
      setStatus(previous=>({...previous,message:"Building exposed voxel faces…"}));
      try{
