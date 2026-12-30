@@ -26,7 +26,8 @@ test("read-only directory handles use explicit paths rather than file upload rel
   function directory(name:string,items:(ReadFolder|ReturnType<typeof child>)[]):ReadFolder{return {name,kind:"directory",async *values(){yield* items}};}
   const root=directory("Example",[child("level.dat"),directory("db",[child("CURRENT"),child("MANIFEST-000001")])]);
   const candidate=await preparePickedDirectory(root);
-  assert.deepEqual(touched,["CURRENT","MANIFEST-000001"]);
+  assert.deepEqual(touched,["level.dat","CURRENT","MANIFEST-000001"]);
+  assert(candidate.files.metadata?.level);
   assert.equal(candidate.files.size,2);
   assert.equal(candidate.bytes,contents("CURRENT").size+contents("MANIFEST-000001").size);
 });

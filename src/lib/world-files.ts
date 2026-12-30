@@ -5,7 +5,10 @@ const MAX_FILE = 128 * MiB;
 const MAX_ENTRIES = 15_000;
 const decode = new TextDecoder();
 export type WorldFile = { size: number; read(): Promise<Uint8Array>; readRange?(offset:number,length:number):Promise<Uint8Array> };
-export type LocalWorldFiles = Map<string, WorldFile>;
+export type LocalWorldFiles = Map<string, WorldFile> & {metadata?:{level?:WorldFile;behaviorPacks?:WorldFile}};
+const MAX_METADATA=2*MiB;
+function metadataPath(path:string){const parts=path.replaceAll("\\","/").split("/");if(parts.includes("..")||parts[0]===""||parts.some(p=>p.includes("\0")))return null;const name=parts.at(-1)?.toLowerCase();if(name!=="level.dat"&&name!=="world_behavior_packs.json")return null;return {name:name==="level.dat"?"level" as const:"behaviorPacks" as const,root:parts.slice(0,-1).join("/")};}
+function attachMetadata(files:LocalWorldFiles,roots:Set<string>,sources:Map<string,{name:"level"|"behaviorPacks";root:string;source:WorldFile}>){const root=[...roots][0];if(root===undefined)return;for(const entry of sources.values())if(entry.root===root&&entry.source.size<=MAX_METADATA){files.metadata??={};files.metadata[entry.name]=entry.source;}}
 function relevant(path: string) {
   const parts = path.replaceAll("\\", "/").split("/");
   if (parts.includes("..") || parts[0] === "" || parts.some(p => p.includes("\0"))) return null;
@@ -31,14 +34,14 @@ export function folderFiles(entries: File[]): LocalWorldFiles {
 }
 export function pathFiles(entries: WorldPathFile[]): LocalWorldFiles {
   if (entries.length > MAX_ENTRIES) throw new Error("Folder contains too many files.");
-  const files: LocalWorldFiles = new Map(), roots = new Set<string>();
+  const files: LocalWorldFiles = new Map(), roots = new Set<string>(), metadata=new Map<string,{name:"level"|"behaviorPacks";root:string;source:WorldFile}>();
   for (const {file,path} of entries) {
     const entry = relevant(path);
-    if (!entry) continue;
+    if (!entry) {const meta=metadataPath(path);if(meta&&file.size<=MAX_METADATA){const key=meta.root+"/"+meta.name;if(metadata.has(key))throw new Error("Duplicate world metadata file");metadata.set(key,{...meta,source:{size:file.size,read:async()=>new Uint8Array(await file.arrayBuffer())}});}continue;}
     roots.add(entry.root);
     add(files, entry.name, {size: file.size, read: async () => new Uint8Array(await file.arrayBuffer()),readRange: async (offset,length)=>new Uint8Array(await file.slice(offset,offset+length).arrayBuffer())});
   }
-  return validate(files, roots);
+  validate(files,roots);attachMetadata(files,roots,metadata);return files;
 }
 export async function archiveFiles(file: Blob): Promise<LocalWorldFiles> {
   if (file.size > MAX_ZIP || file.size < 22) throw new Error("Choose a .mcworld/.zip between 22 bytes and 2 GiB.");
@@ -51,7 +54,7 @@ export async function archiveFiles(file: Blob): Promise<LocalWorldFiles> {
   if (count > MAX_ENTRIES || view.getUint16(at + 8,true) !== count || cdSize > 8 * MiB || cdAt + cdSize > tailAt + at)
     throw new Error("ZIP directory exceeds safety limits or uses ZIP64");
   const cd = new Uint8Array(await file.slice(cdAt, cdAt + cdSize).arrayBuffer()), d = dataView(cd);
-  const files: LocalWorldFiles = new Map(), roots = new Set<string>(); let p = 0;
+  const files: LocalWorldFiles = new Map(), roots = new Set<string>(), metadata=new Map<string,{name:"level"|"behaviorPacks";root:string;source:WorldFile}>(); let p = 0;
   for (let i = 0; i < count; i++) {
     if (p + 46 > cd.length || d.getUint32(p,true) !== 0x02014b50) throw new Error("Invalid ZIP directory");
     const flags = d.getUint16(p + 8,true), method = d.getUint16(p + 10,true), crc = d.getUint32(p + 16,true),
@@ -59,10 +62,11 @@ export async function archiveFiles(file: Blob): Promise<LocalWorldFiles> {
       len = d.getUint16(p + 28,true), header = d.getUint32(p + 42,true);
     const end = p + 46 + len + d.getUint16(p + 30,true) + d.getUint16(p + 32,true);
     if (end > cd.length) throw new Error("Truncated ZIP directory");
-    const entry = relevant(decode.decode(cd.subarray(p + 46, p + 46 + len))); p = end;
-    if (!entry) continue;
-    if ((flags & 1) || (method !== 0 && method !== 8) || header + 30 > cdAt) throw new Error("Unsupported or encrypted database ZIP entry");
-    roots.add(entry.root); add(files,entry.name,{size,read:async () => {
+    const path=decode.decode(cd.subarray(p + 46,p + 46 + len)),entry=relevant(path),meta=metadataPath(path);p=end;
+    if(!entry&&!meta)continue;
+    if(meta&&size>MAX_METADATA)continue;
+    if ((flags & 1) || (method !== 0 && method !== 8) || header + 30 > cdAt) {if(meta&&!entry)continue;throw new Error("Unsupported or encrypted database ZIP entry");}
+    const source:WorldFile={size,read:async () => {
       const h = new DataView(await file.slice(header,header + 30).arrayBuffer());
       if (h.getUint32(0,true) !== 0x04034b50 || h.getUint16(8,true) !== method) throw new Error("Corrupt ZIP entry header");
       const start = header + 30 + h.getUint16(26,true) + h.getUint16(28,true);
@@ -71,7 +75,9 @@ export async function archiveFiles(file: Blob): Promise<LocalWorldFiles> {
       const decoded = method === 0 ? bytes : await decompress(bytes,"deflate-raw",size);
       if (decoded.length !== size || checksum(decoded,0xedb88320) !== crc) throw new Error("ZIP entry failed integrity check");
       return decoded;
-    }});
+    }};
+    if(entry){roots.add(entry.root);add(files,entry.name,source);}
+    else if(meta){const key=meta.root+"/"+meta.name;if(metadata.has(key))throw new Error("Duplicate world metadata file");metadata.set(key,{...meta,source});}
   }
-  return validate(files,roots);
+  validate(files,roots);attachMetadata(files,roots,metadata);return files;
 }
