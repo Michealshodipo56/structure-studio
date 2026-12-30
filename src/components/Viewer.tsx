@@ -1,52 +1,113 @@
 "use client";
 import { Canvas } from "@react-three/fiber";
 import { OrbitControls, Grid, PerspectiveCamera } from "@react-three/drei";
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect,useMemo,useState } from "react";
 import * as THREE from "three";
-import { isAir, type Structure } from "@/lib/structure";
-import {blockColor} from "@/lib/block-appearance";
+import type {Structure} from "@/lib/structure";
+import type {Bounds,WorldDimension} from "@/lib/world";
+import {readPreviewGrid,structurePreviewGrid,type PreviewGrid,type Vec3} from "@/lib/preview-grid";
+import {buildPreviewMesh,PreviewBudgetError,type PreviewMesh,type PreviewMeshPart} from "@/lib/preview-mesh";
+
 export type HeightRange=readonly [number,number];
-function materialTextures(name:string){
- const base=new THREE.Color(blockColor(name));const n=name.toLowerCase();const textures:THREE.CanvasTexture[]=[];
- const glass=/glass/.test(n),water=/water/.test(n),grass=/grass(_block)?$/.test(n),logs=/log|stem/.test(n),wood=/planks|wood/.test(n),bricks=/brick|cobble/.test(n);
- function texture(face:'side'|'top'|'bottom'){
-  const c=document.createElement('canvas');c.width=c.height=16;const ctx=c.getContext('2d')!;
-  const seed=[...n].reduce((a,v)=>Math.imul(a,31)+v.charCodeAt(0)|0,0);const color=base.clone();if(grass&&face!=='top')color.setHex(0x896442);if(logs&&face==='top')color.offsetHSL(0,.02,.15);
-  for(let y=0;y<16;y++)for(let x=0;x<16;x++){const noise=(((Math.imul(x+seed,0x45d9f3b)^Math.imul(y+41,0x119de1f3))>>>0)%27)/100-.12;let shade=1+noise;
-   if(wood&&y%4===0)shade*=.75;if(wood&&y%4===1)shade*=1.10;
-   if(logs&&face==='side'&&x%4===0)shade*=.68;if(logs&&face==='top'&&(Math.max(Math.abs(x-7.5),Math.abs(y-7.5))|0)%3===0)shade*=.70;
-   if(bricks&&((y%4===0)||((x+(Math.floor(y/4)%2)*4)%8===0)))shade*=.72;
-   if(grass&&face==='side'&&y<3){const g=new THREE.Color(0x659c48).multiplyScalar(shade);ctx.fillStyle='#'+g.getHexString();}else ctx.fillStyle='#'+color.clone().multiplyScalar(shade).getHexString();ctx.fillRect(x,y,1,1);
-  }
-  if(glass){ctx.clearRect(2,2,12,12);ctx.fillStyle='#e7f6fb';ctx.fillRect(3,3,1,4);ctx.fillRect(4,3,4,1);}
-  const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.magFilter=THREE.NearestFilter;t.minFilter=THREE.NearestMipmapNearestFilter;t.generateMipmaps=true;textures.push(t);return t;
+type Status={message:string;grid?:PreviewGrid;mesh?:PreviewMesh;error?:string;partial?:boolean};
+type GridSource=(signal:AbortSignal,step:number,progress:(done:number,total:number)=>void,partial:(grid:PreviewGrid)=>void)=>Promise<PreviewGrid>;
+function usePreview(source:GridSource){
+ const [status,setStatus]=useState<Status>({message:"Preparing saved voxels…"});
+ useEffect(()=>{
+  const controller=new AbortController();
+  const signal=controller.signal;
+  setStatus({message:"Preparing saved voxels…"});
+  // Debounce sliders; cancel obsolete work when the crop, section or view changes.
+  const timer=window.setTimeout(()=>void(async()=>{
+   try{
+    let step=1;
+    for(;;){
+     let finalReading=false;const partialAbort=new AbortController();
+     const stopPartial=()=>partialAbort.abort();signal.addEventListener("abort",stopPartial,{once:true});
+     const grid=await source(signal,step,(done,total)=>{if(!signal.aborted)setStatus(previous=>({...previous,message:"Reading saved terrain · "+done.toLocaleString()+" / "+total.toLocaleString()}));},partial=>{
+      // The snapshot has its own copied IDs; the full scan can continue safely.
+      // Only one incomplete mesh is attempted per resolution.
+      void buildPreviewMesh(partial,partialAbort.signal,undefined,100_000).then(mesh=>{
+       if(!signal.aborted&&!finalReading)setStatus(previous=>({...previous,mesh,grid:{...partial,values:new Uint32Array(0),palette:[]},partial:true}));
+      }).catch(()=>{/* If the partial mesh is too complex, wait for the full adaptive result. */});
+     });
+     finalReading=true;partialAbort.abort();signal.removeEventListener("abort",stopPartial);
+     signal.throwIfAborted();
+     setStatus(previous=>({...previous,message:"Building exposed voxel faces…"}));
+     try{
+      const mesh=await buildPreviewMesh(grid,signal,(done,total)=>{if(!signal.aborted)setStatus(previous=>({...previous,message:"Building voxel faces · "+done.toLocaleString()+" / "+total.toLocaleString()}));});
+      signal.throwIfAborted();
+      // Retain only summary data once the mesh is ready; release dense values.
+      setStatus({message:"",grid:{...grid,values:new Uint32Array(0),palette:[]},mesh});
+      return;
+     }catch(e){if(!(e instanceof PreviewBudgetError))throw e;step=grid.step*2;setStatus({message:"Reducing preview resolution to fit device memory; export remains exact."});}
+    }
+   }catch(e){if(!signal.aborted)setStatus({message:"",error:e instanceof Error?e.message:"3D preview failed"});}
+  })(),130);
+  return ()=>{controller.abort();window.clearTimeout(timer);};
+ },[source]);
+ return status;
+}
+// Original neutral pixel surface detail, not a copy of Minecraft texture files.
+// Faces are tinted from the saved block's actual material; common non-cube
+// state geometries are represented in the exact-resolution mesh.
+function pixelTexture(){
+ const data=new Uint8Array(16*16*4);
+ for(let y=0;y<16;y++)for(let x=0;x<16;x++){
+  const at=(y*16+x)*4,value=226+((Math.imul(x+37,73856093)^Math.imul(y+19,19349663))>>>0)%30;
+  data.set([value,value,value,255],at);
  }
- const side=texture('side'),top=grass||logs?texture('top'):side,bottom=grass?texture('bottom'):side;
- const create=(map:THREE.CanvasTexture)=>new THREE.MeshLambertMaterial({map,transparent:glass||water,opacity:water?.72:1,alphaTest:glass?.45:0,depthWrite:!water});
- const sm=create(side),tm=top===side?sm:create(top),bm=bottom===side?sm:create(bottom);return {m:[sm,sm,tm,bm,sm,sm],dispose:()=>{textures.forEach(t=>t.dispose());new Set([sm,tm,bm]).forEach(m=>m.dispose());}};
+ const t=new THREE.DataTexture(data,16,16,THREE.RGBAFormat);
+ t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.magFilter=THREE.NearestFilter;t.minFilter=THREE.NearestMipmapNearestFilter;t.generateMipmaps=true;t.needsUpdate=true;
+ return t;
 }
-export default function Viewer({structure,layer,range,grid=true}:{structure:Structure,layer?:number|null;range?:HeightRange;grid?:boolean}) {
- const [sx,sy,sz]=structure.size;const low=layer!=null?layer:range?.[0]??0,high=layer!=null?layer:range?.[1]??sy-1;
- const groups=useMemo(()=>{
-  const m=new Map<string,number[][]>();const solid=new Uint8Array(sx*sy*sz);const index=(x:number,y:number,z:number)=>(x*sy+y)*sz+z;
-  const opaque=(name:string)=>/(?:stone|cobblestone|dirt|grass_block|planks|bedrock|gravel|andesite|granite|diorite|deepslate|netherrack|end_stone|sand|concrete|stone_bricks|terracotta|wool)$/.test(name);
-  for(const b of structure.blocks)if(b.y>=low&&b.y<=high&&b.layer===0&&opaque(b.name))solid[index(b.x,b.y,b.z)]=1;
-  const occupied=(x:number,y:number,z:number)=>x>=0&&x<sx&&y>=low&&y<=high&&z>=0&&z<sz&&solid[index(x,y,z)]!==0;
-  for(const b of structure.blocks){if(isAir(b.name)||b.y<low||b.y>high)continue;if(occupied(b.x,b.y,b.z)&&b.layer!==0)continue;if(b.layer===0&&opaque(b.name)&&occupied(b.x-1,b.y,b.z)&&occupied(b.x+1,b.y,b.z)&&occupied(b.x,b.y-1,b.z)&&occupied(b.x,b.y+1,b.z)&&occupied(b.x,b.y,b.z-1)&&occupied(b.x,b.y,b.z+1))continue;
-   const list=m.get(b.name)??[];if(!m.has(b.name))m.set(b.name,list);list.push([b.x-sx/2+.5,b.y-sy/2+.5,b.z-sz/2+.5]);}
-  return [...m.entries()];
- },[structure,low,high,sx,sy,sz]);
- const distance=Math.max(sx,sy,sz)*1.5+5;
- return <Canvas frameloop="demand" fallback={<p className="viewer-loading">3D needs WebGL. You can still inspect dimensions and download the structure.</p>} dpr={[1,1.5]} gl={{antialias:true,powerPreference:'high-performance'}} style={{width:'100%',height:'100%'}}>
-  <color attach="background" args={['#9ed0ed']}/><ambientLight intensity={1.6}/><directionalLight position={[12,22,8]} intensity={2.2}/><directionalLight position={[-12,10,-8]} intensity={.6}/>
-  <PerspectiveCamera makeDefault position={[distance*.85,distance*.7,distance]} fov={44} near={.1} far={Math.max(2000,distance*8)}/>
-  {groups.map(([name,positions])=><InstancedBlocks key={name} positions={positions} name={name}/>)}
-  {grid&&<Grid position={[0,low-sy/2-.05,0]} args={[Math.max(sx,20),Math.max(sz,20)]} cellColor="#739eaf" sectionColor="#678d9e" fadeDistance={distance*2.5} infiniteGrid/>}
-  <OrbitControls makeDefault enableDamping minDistance={1} maxDistance={distance*7}/>
- </Canvas>;
+function MeshTile({part,material}:{part:PreviewMeshPart;material:THREE.Material}){
+ const tile=useMemo(()=>{
+  const g=new THREE.BufferGeometry();
+  g.setAttribute("position",new THREE.BufferAttribute(part.position,3));g.setAttribute("normal",new THREE.BufferAttribute(part.normal,3));g.setAttribute("color",new THREE.BufferAttribute(part.color,3));g.setAttribute("uv",new THREE.BufferAttribute(part.uv,2));g.setIndex(new THREE.BufferAttribute(part.index,1));g.computeBoundingBox();const center=g.boundingBox!.getCenter(new THREE.Vector3());g.translate(-center.x,-center.y,-center.z);g.computeBoundingSphere();return {geometry:g,center};
+ },[part]);
+ useEffect(()=>()=>tile.geometry.dispose(),[tile]);
+ return <mesh geometry={tile.geometry} position={tile.center} material={material} frustumCulled/>;
 }
-function InstancedBlocks({positions,name}:{positions:number[][];name:string}){
- const mesh=useRef<THREE.InstancedMesh>(null);const mat=useMemo(()=>materialTextures(name),[name]);useEffect(()=>()=>mat.dispose(),[mat]);
- useLayoutEffect(()=>{if(!mesh.current)return;const matrix=new THREE.Matrix4();positions.forEach((p,i)=>mesh.current!.setMatrixAt(i,matrix.makeTranslation(p[0],p[1],p[2])));mesh.current.instanceMatrix.needsUpdate=true;mesh.current.computeBoundingSphere();},[positions]);
- return <instancedMesh key={positions.length} ref={mesh} args={[undefined,mat.m,positions.length]} frustumCulled={false}><boxGeometry args={[1,1,1]}/></instancedMesh>;
+function SceneMeshes({mesh,offset}:{mesh:PreviewMesh;offset:number}){
+ const materials=useMemo(()=>{
+  const texture=pixelTexture();
+  const solid=new THREE.MeshLambertMaterial({vertexColors:true,map:texture});
+  const translucent=new THREE.MeshLambertMaterial({vertexColors:true,map:texture,transparent:true,opacity:.65,depthWrite:false,side:THREE.DoubleSide});
+  return {solid,translucent,texture};
+ },[]);
+ useEffect(()=>()=>{materials.solid.dispose();materials.translucent.dispose();materials.texture.dispose();},[materials]);
+ return <group position={[0,offset,0]}>{mesh.parts.map((p,i)=><MeshTile key={i} part={p} material={p.transparent?materials.translucent:materials.solid}/>)}</group>;
+}
+function ViewCanvas({status,frame,offset=0,grid=true,cameraKey=0}:{status:Status;frame:Vec3;offset?:number;grid?:boolean;cameraKey?:number}){
+ const distance=Math.max(...frame)*1.5+5;
+ const size=status.mesh?.size??frame;
+ return <>
+ <Canvas key={cameraKey} frameloop="demand" fallback={<p className="viewer-loading">3D needs WebGL. The exact export remains available.</p>} dpr={[1,1.5]} gl={{antialias:true,powerPreference:"high-performance",logarithmicDepthBuffer:true}} style={{width:"100%",height:"100%"}}>
+  <color attach="background" args={["#9ed0ed"]}/><ambientLight intensity={1.3}/><directionalLight position={[12,22,8]} intensity={1.7}/><directionalLight position={[-12,10,-8]} intensity={.5}/>
+  <PerspectiveCamera makeDefault position={[distance*.85,distance*.7,distance]} fov={44} near={.1} far={Math.max(2000,distance*10)}/>
+  {status.mesh?<SceneMeshes mesh={status.mesh} offset={offset}/>:<mesh position={[0,offset,0]}><boxGeometry args={[...frame]}/><meshBasicMaterial color="#527a54" wireframe transparent opacity={.35}/></mesh>}
+  {grid&&<Grid position={[0,offset-size[1]/2-.05,0]} args={[Math.max(frame[0],20),Math.max(frame[2],20)]} cellSize={Math.max(1,status.mesh?.step??1)} sectionSize={Math.max(10,(status.mesh?.step??1)*10)} cellColor="#739eaf" sectionColor="#678d9e" fadeDistance={distance*2.5} infiniteGrid/>}
+  <OrbitControls makeDefault enableDamping minDistance={.3} maxDistance={distance*7}/>
+ </Canvas>
+ <div className="region-preview-status" role="status" aria-live="polite">
+  {status.message&&<><b>{status.message}</b>{!status.mesh&&<span>Outline shows the selection extent, not generated terrain.</span>}</>}
+  {status.error&&<b className="region-preview-error">{status.error}</b>}
+  {status.grid&&<>{status.partial&&<b>Partial preview · more terrain is loading</b>}<b>{status.grid.step===1?"Block-resolution preview":`Whole-region overview · ${status.grid.step} blocks per voxel`}</b><span>{status.grid.step>1?"Coarse visual detail only; exports retain original blocks.": "Actual saved block coordinates; materials and some shapes are approximate."}</span>{status.grid.unreadable>0&&<span>{status.grid.unreadable.toLocaleString()} unreadable saved records omitted from preview.</span>}{!status.partial&&status.grid.savedPositions<status.grid.size[0]*status.grid.size[1]*status.grid.size[2]&&<span>Unstored positions remain empty in this preview.</span>}{status.mesh?.faces===0&&<span>No non-air blocks in this height range.</span>}</>}
+ </div>
+ </>;
+}
+export default function Viewer({structure,layer,range,grid=true,cameraKey=0}:{structure:Structure;layer?:number|null;range?:HeightRange;grid?:boolean;cameraKey?:number}){
+ const low=layer!=null?layer:range?.[0]??0,high=layer!=null?layer:range?.[1]??structure.size[1]-1;
+ const source=useMemo<GridSource>(()=>(signal,step)=>structurePreviewGrid(structure,low,high,signal,step),[structure,low,high]);
+ const status=usePreview(source);
+ return <ViewCanvas status={status} frame={structure.size} offset={(low+high+1-structure.size[1])/2} grid={grid} cameraKey={cameraKey}/>;
+}
+/** Opens the whole selected bounds in 3D directly. Resolution adapts to the
+ * region's volume instead of imposing the native single-file size constraint. */
+export function RegionViewer({dimension,bounds,crop,grid=true,cameraKey=0}:{dimension:WorldDimension;bounds:Bounds;crop:HeightRange;grid?:boolean;cameraKey?:number}){
+ const low=crop[0],high=crop[1];
+ const source=useMemo<GridSource>(()=>(signal,step,progress,partial)=>readPreviewGrid(dimension,{...bounds,minY:low,maxY:high},signal,progress,step,partial),[dimension,bounds,low,high]);
+ const status=usePreview(source),frame:Vec3=[bounds.maxX-bounds.minX+1,bounds.maxY-bounds.minY+1,bounds.maxZ-bounds.minZ+1];
+ return <ViewCanvas status={status} frame={frame} offset={(low+high-bounds.minY-bounds.maxY)/2} grid={grid} cameraKey={cameraKey}/>;
 }

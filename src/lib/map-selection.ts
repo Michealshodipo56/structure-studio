@@ -1,19 +1,21 @@
 import type {Bounds,WorldDimension} from './world';
-import {MAX_SELECTION,loadColumnSurface} from './world';
+import {MAX_SELECTION} from './world';
 export type MapPoint={x:number;z:number};
 export function selectionBounds(dim:WorldDimension,a:MapPoint,b:MapPoint,previous:Bounds):Bounds {
  const limits=dim.bounds,clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,Math.floor(v)));
  const x0=clamp(Math.min(a.x,b.x),limits.minX,limits.maxX),x1=clamp(Math.max(a.x,b.x),limits.minX,limits.maxX);
  const z0=clamp(Math.min(a.z,b.z),limits.minZ,limits.maxZ),z1=clamp(Math.max(a.z,b.z),limits.minZ,limits.maxZ);
- const next={...previous,minX:x0,maxX:x1,minZ:z0,maxZ:z1};let floor=Infinity,ceiling=-Infinity,localBottom=Infinity,localTop=-Infinity,incomplete=false;
+ const next={...previous,minX:x0,maxX:x1,minZ:z0,maxZ:z1};let floor=Infinity,ceiling=-Infinity,localBottom=Infinity,localTop=-Infinity;
  for(const c of dim.columns){if(c.x*16>x1||c.x*16+15<x0||c.z*16>z1||c.z*16+15<z0)continue;
   for(const r of c.records){localBottom=Math.min(localBottom,r.y*16);localTop=Math.max(localTop,r.y*16+15);}
-  if(c.surfaceState==="pending"||c.surfaceState==="unreadable"){incomplete=true;continue;}
+  if(c.records.length||c.surfaceState==="pending"||c.surfaceState==="unreadable")continue;
   for(let x=Math.max(0,x0-c.x*16);x<=Math.min(15,x1-c.x*16);x++)for(let z=Math.max(0,z0-c.z*16);z<=Math.min(15,z1-c.z*16);z++){
    const h=c.heights[x*16+z];if(h!==undefined&&h!==-32768){floor=Math.min(floor,h);ceiling=Math.max(ceiling,h);}
   }
  }
- if(incomplete&&Number.isFinite(localBottom)){next.minY=localBottom;next.maxY=localTop;}
+ // Surface height cannot reveal the foundation beneath a roof. Start with
+ // the complete stored vertical extent and let the 3D crop controls trim it.
+ if(Number.isFinite(localBottom)){next.minY=localBottom;next.maxY=localTop;}
  else if(Number.isFinite(floor)){next.maxY=Math.min(limits.maxY,ceiling+8);next.minY=Math.max(limits.minY,next.maxY-255,floor-8);}
  return next;
 }
@@ -30,10 +32,8 @@ export function clippedWorldBounds(box:Bounds,low:number,high:number):Bounds {
  return {...box,minY:low,maxY:high};
 }
 
-/** Refine automatically chosen height using only the selected small footprint. */
+/** Preserve all indexed heights for auto selections; the renderer crops only on request. */
 export async function refineSelectionBounds(dim:WorldDimension,box:Bounds):Promise<Bounds>{
- if(box.maxX-box.minX+1>64||box.maxZ-box.minZ+1>64)return box;
- for(const c of dim.columns)if(c.x*16<=box.maxX&&c.x*16+15>=box.minX&&c.z*16<=box.maxZ&&c.z*16+15>=box.minZ&&c.surfaceState==="pending")await loadColumnSurface(c);
  return selectionBounds(dim,{x:box.minX,z:box.minZ},{x:box.maxX,z:box.maxZ},box);
 }
 /** Partition only saved portions of an oversized selection. Native export budgets
