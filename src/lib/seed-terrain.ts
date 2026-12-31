@@ -32,21 +32,29 @@ export type TerrainBatch={x:number;z:number;w:number;d:number;n:4|16};
 export const MAX_VISIBLE_GENERATION_CHUNKS=30_000;
 /** Plan only actual missing columns. Never generate a whole infinite map or
  * expand a single sample into invented neighboring terrain. */
-export function planTerrainBatches(view:ChunkViewport,hasSaved:(x:number,z:number)=>boolean,hasGenerated:(x:number,z:number,n:number)=>boolean){
+export function planTerrainBatches(view:ChunkViewport,hasSaved:(x:number,z:number)=>boolean,hasGenerated:(x:number,z:number,n:number)=>boolean,resolution?:4|16){
  const {x,z,scale,width,height}=view;
  if(!Number.isFinite(scale)||scale<=0||width<=0||height<=0)return {tooWide:true,remaining:0,batches:[] as TerrainBatch[]};
- const n=scale>=2?16:4,group=n===16?4:8;
+ const n=resolution??(scale>=2?16:4),group=n===16?4:8;
  const lx=Math.floor((x-width/(2*scale))/16),rx=Math.floor((x+width/(2*scale))/16),lz=Math.floor((z-height/(2*scale))/16),rz=Math.floor((z+height/(2*scale))/16);
  if((rx-lx+1)*(rz-lz+1)>MAX_VISIBLE_GENERATION_CHUNKS||Math.max(Math.abs(lx),Math.abs(rx),Math.abs(lz),Math.abs(rz))>=1874980)return {tooWide:true,remaining:0,batches:[] as TerrainBatch[]};
  let remaining=0;const batches:TerrainBatch[]=[];
  for(let gz=Math.floor(lz/group)*group;gz<=rz;gz+=group)for(let gx=Math.floor(lx/group)*group;gx<=rx;gx+=group){
-  let count=0;for(let cz=Math.max(gz,lz);cz<=Math.min(gz+group-1,rz);cz++)for(let cx=Math.max(gx,lx);cx<=Math.min(gx+group-1,rx);cx++){
-   if(!hasSaved(cx,cz)&&!hasGenerated(cx,cz,n))count++;
+  let count=0,minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;for(let cz=Math.max(gz,lz);cz<=Math.min(gz+group-1,rz);cz++)for(let cx=Math.max(gx,lx);cx<=Math.min(gx+group-1,rx);cx++){
+   if(!hasSaved(cx,cz)&&!hasGenerated(cx,cz,n)){count++;minX=Math.min(minX,cx);maxX=Math.max(maxX,cx);minZ=Math.min(minZ,cz);maxZ=Math.max(maxZ,cz);}
   }
-  if(count){remaining+=count;batches.push({x:gx,z:gz,w:group,d:group,n});}
+  if(count){remaining+=count;batches.push({x:minX,z:minZ,w:maxX-minX+1,d:maxZ-minZ+1,n});}
  }
- batches.sort((a,b)=>(a.x*16+group*8-x)**2+(a.z*16+group*8-z)**2-((b.x*16+group*8-x)**2+(b.z*16+group*8-z)**2));
+ batches.sort((a,b)=>(a.x*16+a.w*8-x)**2+(a.z*16+a.d*8-z)**2-((b.x*16+b.w*8-x)**2+(b.z*16+b.d*8-z)**2));
  return {tooWide:false,remaining,batches};
+}
+
+/** Fill all visible holes at actual coarse resolution before spending time on
+ * extra samples in already visible generated terrain. */
+export function planProgressiveTerrain(view:ChunkViewport,hasSaved:(x:number,z:number)=>boolean,hasGenerated:(x:number,z:number,n:number)=>boolean){
+ const coarse=planTerrainBatches(view,hasSaved,hasGenerated,4);
+ if(coarse.tooWide||coarse.remaining||view.scale<2)return {...coarse,refining:false};
+ return {...planTerrainBatches(view,hasSaved,hasGenerated,16),refining:true};
 }
 
 /** Same-origin browser requests may omit Origin. Require same-origin fetch

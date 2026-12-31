@@ -55,9 +55,10 @@ system.afterEvents.scriptEventReceive.subscribe(async event=>{
  try{
   const {x,z,w,d,n}=JSON.parse(event.message),dim=world.getDimension("overworld");
   await world.tickingAreaManager.createTickingArea("studio",{dimension:dim,from:{x:x*16,y:0,z:z*16},to:{x:(x+w)*16-1,y:0,z:(z+d)*16-1}});
+  let sampled=0;
   for(let cz=z;cz<z+d;cz++)for(let cx=x;cx<x+w;cx++){
    for(let i=0;i<n;i++){const row=[];for(let j=0;j<n;j++){const top=dim.getTopmostBlock({x:cx*16+Math.floor((j+.5)*16/n),z:cz*16+Math.floor((i+.5)*16/n)});row.push(top?[top.typeId,top.y]:["minecraft:air",-32768]);}console.warn("STUDIO_ROW "+JSON.stringify({x:cx,z:cz,i,row}));}
-   await system.waitTicks(1);
+   if(++sampled%(n===4?8:1)===0)await system.waitTicks(1);
   }
   console.warn("STUDIO_DONE");
  }catch(e){console.warn("STUDIO_ERROR "+String(e));}
