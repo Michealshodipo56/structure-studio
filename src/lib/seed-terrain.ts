@@ -15,3 +15,36 @@ export function validateTerrainRequest(value:unknown):TerrainRequest{
  if(version!==ENGINE_VERSION||![x,z,w,d,n].every(Number.isSafeInteger)||w<1||d<1||w>8||d>8||!(n===4||n===16)||w*d*n*n>4096||Math.abs(x)>1874990||Math.abs(z)>1874990||Math.abs(x+w)>1874990||Math.abs(z+d)>1874990)throw Error("Invalid terrain bounds or engine version");
  return {seed,version,x,z,w,d,n};
 }
+
+/** Exact engine match is preferred. Older/custom worlds can explicitly show
+ * vanilla seed terrain as a preview, without replacing any saved block. */
+export function terrainAvailability(metadata:WorldMetadata|undefined,dimension:number):{available:boolean;approximate:boolean;reason:string}{
+ if(dimension!==0)return {available:false,approximate:false,reason:"Seed generation currently supports the Overworld only."};
+ if(!metadata?.seed)return {available:false,approximate:false,reason:"Seed is missing. Choose level.dat from this same world."};
+ if(metadata.seed==="0")return {available:false,approximate:false,reason:"Seed 0 cannot yet be reproduced reliably by this engine."};
+ if(metadata.generator==="flat"||metadata.generator==="legacy")return {available:false,approximate:false,reason:"This world uses a flat or legacy generator, not infinite terrain."};
+ const exact=supportedTerrain(metadata,dimension);
+ return {available:true,approximate:!exact,reason:exact?"Real Bedrock 26.60 terrain from the world seed.":"Vanilla 26.60 preview. Older versions, experiments or packs may produce different terrain."};
+}
+
+export type ChunkViewport={x:number;z:number;scale:number;width:number;height:number};
+export type TerrainBatch={x:number;z:number;w:number;d:number;n:4|16};
+export const MAX_VISIBLE_GENERATION_CHUNKS=30_000;
+/** Plan only actual missing columns. Never generate a whole infinite map or
+ * expand a single sample into invented neighboring terrain. */
+export function planTerrainBatches(view:ChunkViewport,hasSaved:(x:number,z:number)=>boolean,hasGenerated:(x:number,z:number,n:number)=>boolean){
+ const {x,z,scale,width,height}=view;
+ if(!Number.isFinite(scale)||scale<=0||width<=0||height<=0)return {tooWide:true,remaining:0,batches:[] as TerrainBatch[]};
+ const n=scale>=2?16:4,group=n===16?4:8;
+ const lx=Math.floor((x-width/(2*scale))/16),rx=Math.floor((x+width/(2*scale))/16),lz=Math.floor((z-height/(2*scale))/16),rz=Math.floor((z+height/(2*scale))/16);
+ if((rx-lx+1)*(rz-lz+1)>MAX_VISIBLE_GENERATION_CHUNKS||Math.max(Math.abs(lx),Math.abs(rx),Math.abs(lz),Math.abs(rz))>=1874980)return {tooWide:true,remaining:0,batches:[] as TerrainBatch[]};
+ let remaining=0;const batches:TerrainBatch[]=[];
+ for(let gz=Math.floor(lz/group)*group;gz<=rz;gz+=group)for(let gx=Math.floor(lx/group)*group;gx<=rx;gx+=group){
+  let count=0;for(let cz=Math.max(gz,lz);cz<=Math.min(gz+group-1,rz);cz++)for(let cx=Math.max(gx,lx);cx<=Math.min(gx+group-1,rx);cx++){
+   if(!hasSaved(cx,cz)&&!hasGenerated(cx,cz,n))count++;
+  }
+  if(count){remaining+=count;batches.push({x:gx,z:gz,w:group,d:group,n});}
+ }
+ batches.sort((a,b)=>(a.x*16+group*8-x)**2+(a.z*16+group*8-z)**2-((b.x*16+group*8-x)**2+(b.z*16+group*8-z)**2));
+ return {tooWide:false,remaining,batches};
+}
