@@ -14,5 +14,6 @@ cmp "$TMP/cubiomes/LICENSE" "$ROOT/engine/seed-map/CUBIOMES-LICENSE.txt"
   -Wl,--export=studio_seed -Wl,--export=studio_sample -Wl,--export=studio_biomes -Wl,--export=studio_heights \
   "$ROOT/engine/seed-map/studio_biomes.c" "$TMP/cubiomes"/{biomenoise,noise,biomes,layers,mt}.c -lm -o "$TMP/bedrock-biomes.wasm"
 mkdir -p "$ROOT/public/seed-map"
+cp "$ROOT/engine/seed-map/CUBIOMES-LICENSE.txt" "$ROOT/public/seed-map/CUBIOMES-LICENSE.txt"
 gzip -n -9 -c "$TMP/bedrock-biomes.wasm" > "$ROOT/public/seed-map/bedrock-biomes.wasm.gz"
 sha256sum "$ROOT/public/seed-map/bedrock-biomes.wasm.gz"

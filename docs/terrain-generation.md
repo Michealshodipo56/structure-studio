@@ -1,4 +1,6 @@
-# Integrated Bedrock terrain generation
+# Integrated Bedrock terrain generation (historical research)
+
+> Historical design notes, retained for reference. For the current deployed local seed map and native terrain service, see [seed-map research](seed-map-research.md).
 
 World Explorer displays **stored terrain records**, not a complete seed-generated map. Bedrock may omit untouched chunks even when a player has visited them; a hole in a map is not proof that it has never been visited. Studio does not infer blocks from their surroundings. The 2D map colors stored terrain and distinguishes pending, unreadable and absent records. An extraction leaves missing block positions unset rather than interpreting them as air.
 
