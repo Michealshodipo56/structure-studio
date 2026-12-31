@@ -6,6 +6,7 @@ import Image from "next/image";
 import type {Bounds,World,WorldDimension} from "@/lib/world";
 import type {OutputFormat} from "@/lib/converter";
 import {nonAir,type Structure} from "@/lib/structure";
+import PreviewRecovery from "@/components/PreviewRecovery";
 import WorldImportDialog from "@/components/WorldImportDialog";
 import {getFolderPicker,prepareArchive,prepareDrop,preparePickedDirectory,type WorldImport} from "@/lib/world-import";
 import {selectionProblem,clippedWorldBounds,refineSelectionBounds} from "@/lib/map-selection";
@@ -70,6 +71,7 @@ export default function Home(){
   const canSaveFolder=typeof window!=="undefined"&&typeof (window as unknown as {showDirectoryPicker?:unknown}).showDirectoryPicker==="function";
   const immersive=workspaceOpen&&((mode==="world"&&!!world&&!!active&&!!coords)||(mode==="view"&&!!viewerFile));
   useEffect(()=>{if(immersive){window.scrollTo(0,0);}} ,[immersive]);
+  useEffect(()=>{if(!immersive||mode!=="world"||stage!=="map")return;const timer=window.setTimeout(()=>{void import("@/components/Viewer").catch(()=>{});},1500);return()=>window.clearTimeout(timer);},[immersive,mode,stage]);
   useEffect(()=>{
     if(stage!=="preview"||!exportSource||!previewBox)return;
     const controller=new AbortController();setPlanStatus("Preparing exact export layout…");setPlanError("");setSections([]);setSectionIndex(0);
@@ -229,7 +231,7 @@ export default function Home(){
    const pendingOnlyGenerated=isWorld&&!!volumeStatus&&!nativePreview&&!!previewBox&&!active?.columns.some(c=>c.x*16<=previewBox.maxX&&c.x*16+15>=previewBox.minX&&c.z*16<=previewBox.maxZ&&c.z*16+15>=previewBox.minZ);
    const sz=isWorld&&previewBox?[previewBox.maxX-previewBox.minX+1,previewBox.maxY-previewBox.minY+1,previewBox.maxZ-previewBox.minZ+1]:value!.size;
    return <div className="editor-3d" aria-label="Interactive 3D structure preview">
-    <div className="editor-canvas">{pendingOnlyGenerated?<p className="viewer-loading">Generating native Bedrock blocks…</p>:isWorld&&previewSource&&previewBox&&crop?<RegionViewer cameraKey={cameraKey} dimension={previewSource} bounds={detailPart&&part&&sectioned?(sections[sectionIndex]??previewBox):previewBox} crop={detailPart&&part?[part.minY,part.maxY]:crop} grid={grid}/>:value&&<Viewer cameraKey={cameraKey} structure={value} layer={slice} grid={grid}/>} <div className="preview-coordinates"><b>{isWorld?"3D checkout":"3D viewer"}</b><span>Drag to rotate · scroll/pinch to zoom · right-drag to pan</span><small>{isWorld&&nativeCount?"Saved blocks + "+nativeCount+" seed-generated chunks":"Native voxel geometry with approximate materials."}</small></div></div>
+    <div className="editor-canvas"><PreviewRecovery onBack={isWorld?backToMap:closeWorkspace} resetKey={cameraKey}>{safe=>pendingOnlyGenerated?<p className="viewer-loading">Generating native Bedrock blocks…</p>:isWorld&&previewSource&&previewBox&&crop?<RegionViewer safeMode={safe} cameraKey={cameraKey} dimension={previewSource} bounds={detailPart&&part&&sectioned?(sections[sectionIndex]??previewBox):previewBox} crop={detailPart&&part?[part.minY,part.maxY]:crop} grid={grid}/>:value&&<Viewer safeMode={safe} cameraKey={cameraKey} structure={value} layer={slice} grid={grid}/>}</PreviewRecovery> <div className="preview-coordinates"><b>{isWorld?"3D checkout":"3D viewer"}</b><span>Drag to rotate · scroll/pinch to zoom · right-drag to pan</span><small>{isWorld&&nativeCount?"Saved blocks + "+nativeCount+" seed-generated chunks":"Native voxel geometry with approximate materials."}</small></div></div>
     <aside className="preview-panel"><div className="preview-heading"><span className="section-kicker"><span className="pixel-dot"/> {isWorld?"Selection height":"Structure details"}</span><h2>{name}</h2></div>
       <div className="preview-stat"><span>Dimensions</span><b>{sz[0]} × {isWorld&&crop?crop[1]-crop[0]+1:sz[1]} × {sz[2]}</b></div>
       {isWorld&&crop&&previewBox?<><div className="height-control"><div className="height-title"><span>Top</span><b>Y {crop[1]}</b></div><div className="height-buttons"><button aria-label="Decrease top" disabled={crop[1]<=crop[0]||!!busy} onClick={()=>adjustCrop("top",crop[1]-1)}>−</button><input aria-label="Top height" type="range" min={crop[0]} max={previewBox.maxY} value={crop[1]} disabled={!!busy} onChange={e=>adjustCrop("top",Number(e.target.value))}/><button aria-label="Increase top" disabled={crop[1]>=previewBox.maxY||!!busy} onClick={()=>adjustCrop("top",crop[1]+1)}>+</button></div></div>

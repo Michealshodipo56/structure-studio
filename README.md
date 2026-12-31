@@ -53,3 +53,7 @@ Format references: [Google LevelDB table and log formats](https://github.com/goo
 No license is granted by the repository at present. Minecraft is a trademark of its respective owner; this app is not affiliated with Mojang or Microsoft.
 
 [Seed-map research and architecture](docs/seed-map-research.md)
+
+### Recovering a 3D preview
+
+The 3D renderer is isolated from the selection and export controls. On graphics context loss the editor retries once in safe mode (lower display resolution and mesh budget). If the preview still cannot load, use the recovery controls to retry or return to the workspace; exact downloads don't depend on WebGL. If a deployment has replaced a lazy-loaded viewer asset, preserve the selection/export first, then refresh and reopen the original world. Studio never changes the uploaded save.

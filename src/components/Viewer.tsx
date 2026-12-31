@@ -1,7 +1,7 @@
 "use client";
 import { Canvas } from "@react-three/fiber";
 import { OrbitControls, Grid, PerspectiveCamera } from "@react-three/drei";
-import { useEffect,useMemo,useState } from "react";
+import { useEffect,useMemo,useState,useRef } from "react";
 import * as THREE from "three";
 import type {Structure} from "@/lib/structure";
 import type {Bounds,WorldDimension} from "@/lib/world";
@@ -11,7 +11,7 @@ import {beginPreview,visiblePreview,publishPreview,type PreviewStatus,type Previ
 
 export type HeightRange=readonly [number,number];
 type GridSource=(signal:AbortSignal,step:number,progress:(done:number,total:number)=>void,partial:(grid:PreviewGrid)=>void)=>Promise<PreviewGrid>;
-function usePreview(source:GridSource,scope:object,offset:number){
+function usePreview(source:GridSource,scope:object,offset:number,safeMode=false){
  const [status,setStatus]=useState<PreviewStatus>(()=>beginPreview(undefined,source,scope));
  useEffect(()=>{
   const controller=new AbortController();
@@ -22,7 +22,7 @@ function usePreview(source:GridSource,scope:object,offset:number){
   // Debounce sliders; cancel obsolete work when the crop, section or view changes.
   const timer=window.setTimeout(()=>void(async()=>{
    try{
-    let step=1;
+    let step=safeMode?2:1;
     for(;;){
      let finalReading=false;const partialAbort=new AbortController();
      const stopPartial=()=>partialAbort.abort();signal.addEventListener("abort",stopPartial,{once:true});
@@ -31,7 +31,7 @@ function usePreview(source:GridSource,scope:object,offset:number){
       grid=await source(signal,step,(done,total)=>update({message:"Reading native terrain · "+done.toLocaleString()+" / "+total.toLocaleString()}),partial=>{
        // Initial loads may display a real, incomplete snapshot. On crop changes,
        // keep the last real mesh steady until the full new mesh is ready.
-       void buildPreviewMesh(partial,partialAbort.signal,undefined,100_000).then(mesh=>{
+       void buildPreviewMesh(partial,partialAbort.signal,undefined,safeMode?40_000:100_000).then(mesh=>{
         if(!signal.aborted&&!finalReading&&mesh.faces>0)setStatus(previous=>{
          if(previous.display&&!previous.display.partial)return previous;
          return publishPreview(previous,source,{display:snapshot(partial,mesh,true)});
@@ -42,16 +42,16 @@ function usePreview(source:GridSource,scope:object,offset:number){
      signal.throwIfAborted();
      update({message:"Building exposed voxel faces…"});
      try{
-      const mesh=await buildPreviewMesh(grid,signal,(done,total)=>update({message:"Building voxel faces · "+done.toLocaleString()+" / "+total.toLocaleString()}));
+      const mesh=await buildPreviewMesh(grid,signal,(done,total)=>update({message:"Building voxel faces · "+done.toLocaleString()+" / "+total.toLocaleString()}),safeMode?60_000:undefined);
       signal.throwIfAborted();
       update({message:"",error:undefined,display:snapshot(grid,mesh,false)});
       return;
-     }catch(e){if(!(e instanceof PreviewBudgetError))throw e;step=grid.step*2;update({message:"Reducing preview resolution to fit device memory; export remains exact."});}
+     }catch(e){if(!(e instanceof PreviewBudgetError))throw e;if(grid.step>=Math.max(...grid.size))throw e;step=grid.step*2;update({message:"Reducing preview resolution to fit device memory; export remains exact."});}
     }
    }catch(e){update({message:"",display:undefined,error:e instanceof Error?e.message:"3D preview failed"});}
   })(),130);
   return ()=>{controller.abort();window.clearTimeout(timer);};
- },[source,scope,offset]);
+ },[source,scope,offset,safeMode]);
  return visiblePreview(status,source,scope);
 }
 // Original neutral pixel surface detail, not a copy of Minecraft texture files.
@@ -85,12 +85,21 @@ function SceneMeshes({mesh,offset}:{mesh:PreviewMesh;offset:number}){
  useEffect(()=>()=>{materials.solid.dispose();materials.translucent.dispose();materials.texture.dispose();},[materials]);
  return <group position={[0,offset,0]}>{mesh.parts.map((p,i)=><MeshTile key={i} part={p} material={p.transparent?materials.translucent:materials.solid}/>)}</group>;
 }
-function ViewCanvas({status,frame,grid=true,cameraKey=0}:{status:PreviewStatus;frame:Vec3;grid?:boolean;cameraKey?:number}){
+function ViewCanvas({status,frame,grid=true,cameraKey=0,safeMode=false}:{status:PreviewStatus;frame:Vec3;grid?:boolean;cameraKey?:number;safeMode?:boolean}){
+ const [contextLost,setContextLost]=useState(false);
+ const listener=useRef<(()=>void)|null>(null);
+ useEffect(()=>()=>listener.current?.(),[]);
+ // Context loss itself is an asynchronous native browser event. Surface it
+ // in React so the enclosing recovery boundary can preserve the workspace.
+ if(contextLost)throw new Error("WebGL context lost");
  const distance=Math.max(...frame)*1.5+5;
  const display=status.display,mesh=display?.mesh,offset=display?.offset??0,size=mesh?.size??frame;
  const showingPrevious=!!display&&display.source!==status.source;
  return <>
- <Canvas key={cameraKey} frameloop="demand" fallback={<p className="viewer-loading">3D needs WebGL. The exact export remains available.</p>} dpr={[1,1.5]} gl={{antialias:true,powerPreference:"high-performance",logarithmicDepthBuffer:true}} style={{width:"100%",height:"100%"}}>
+ <Canvas key={cameraKey} frameloop="demand" fallback={<p className="viewer-loading">3D needs WebGL. The exact export remains available.</p>} dpr={safeMode?1:[1,1.5]} gl={{antialias:!safeMode,powerPreference:safeMode?"low-power":"high-performance",logarithmicDepthBuffer:!safeMode}} onCreated={({gl})=>{
+   listener.current?.();const canvas=gl.domElement;const lost=(event:Event)=>{event.preventDefault();setContextLost(true);};
+   canvas.addEventListener("webglcontextlost",lost);listener.current=()=>canvas.removeEventListener("webglcontextlost",lost);
+  }} style={{width:"100%",height:"100%"}}>
   <color attach="background" args={["#9ed0ed"]}/><ambientLight intensity={1.3}/><directionalLight position={[12,22,8]} intensity={1.7}/><directionalLight position={[-12,10,-8]} intensity={.5}/>
   <PerspectiveCamera makeDefault position={[distance*.85,distance*.7,distance]} fov={44} near={.1} far={Math.max(2000,distance*10)}/>
   {mesh&&mesh.faces>0&&<SceneMeshes mesh={mesh} offset={offset}/>}
@@ -98,24 +107,24 @@ function ViewCanvas({status,frame,grid=true,cameraKey=0}:{status:PreviewStatus;f
   <OrbitControls makeDefault enableDamping minDistance={.3} maxDistance={distance*7}/>
  </Canvas>
  <div className="region-preview-status" role="status" aria-live="polite" data-preview-state={status.error?"error":showingPrevious?"updating":status.message?"loading":"ready"}>
-  {status.message&&<><b>{status.message}</b>{showingPrevious?<span>Showing the previous height until the new preview is ready.</span>:!mesh&&<span>Native blocks will appear here when the preview is ready.</span>}</>}
+  {safeMode&&<b>Safe mode · reduced preview resolution</b>}{status.message&&<><b>{status.message}</b>{showingPrevious?<span>Showing the previous height until the new preview is ready.</span>:!mesh&&<span>Native blocks will appear here when the preview is ready.</span>}</>}
   {status.error&&<b className="region-preview-error">{status.error}</b>}
   {display&&<>{display.partial&&<b>Partial preview · more terrain is loading</b>}<b>{display.grid.step===1?"Block-resolution preview":`Whole-region overview · ${display.grid.step} blocks per voxel`}</b><span>{display.grid.step>1?"Coarse visual detail only; exports retain original blocks.": "Actual native block coordinates; materials and some shapes are approximate."}</span>{display.grid.unreadable>0&&<span>{display.grid.unreadable.toLocaleString()} unreadable saved records omitted from preview.</span>}{!display.partial&&display.grid.savedPositions<display.grid.size[0]*display.grid.size[1]*display.grid.size[2]&&<span>Unstored positions remain empty in this preview.</span>}{!showingPrevious&&!display.partial&&mesh?.faces===0&&<span>No non-air blocks in this height range.</span>}</>}
  </div>
  </>;
 }
-export default function Viewer({structure,layer,range,grid=true,cameraKey=0}:{structure:Structure;layer?:number|null;range?:HeightRange;grid?:boolean;cameraKey?:number}){
+export default function Viewer({structure,layer,range,grid=true,cameraKey=0,safeMode=false}:{structure:Structure;layer?:number|null;range?:HeightRange;grid?:boolean;cameraKey?:number;safeMode?:boolean}){
  const low=layer!=null?layer:range?.[0]??0,high=layer!=null?layer:range?.[1]??structure.size[1]-1;
  const source=useMemo<GridSource>(()=>(signal,step)=>structurePreviewGrid(structure,low,high,signal,step),[structure,low,high]);
- const status=usePreview(source,structure,(low+high+1-structure.size[1])/2);
- return <ViewCanvas status={status} frame={structure.size} grid={grid} cameraKey={cameraKey}/>;
+ const status=usePreview(source,structure,(low+high+1-structure.size[1])/2,safeMode);
+ return <ViewCanvas status={status} frame={structure.size} grid={grid} cameraKey={cameraKey} safeMode={safeMode}/>;
 }
 /** Opens the whole selected bounds in 3D directly. Resolution adapts to the
  * region's volume instead of imposing the native single-file size constraint. */
-export function RegionViewer({dimension,bounds,crop,grid=true,cameraKey=0}:{dimension:WorldDimension;bounds:Bounds;crop:HeightRange;grid?:boolean;cameraKey?:number}){
+export function RegionViewer({dimension,bounds,crop,grid=true,cameraKey=0,safeMode=false}:{dimension:WorldDimension;bounds:Bounds;crop:HeightRange;grid?:boolean;cameraKey?:number;safeMode?:boolean}){
  const low=crop[0],high=crop[1];
  const scope=useMemo(()=>({dimension,bounds:{...bounds}}),[dimension,bounds.minX,bounds.maxX,bounds.minY,bounds.maxY,bounds.minZ,bounds.maxZ]);
  const source=useMemo<GridSource>(()=>(signal,step,progress,partial)=>readPreviewGrid(scope.dimension,{...scope.bounds,minY:low,maxY:high},signal,progress,step,partial),[scope,low,high]);
- const status=usePreview(source,scope,(low+high-bounds.minY-bounds.maxY)/2),frame:Vec3=[bounds.maxX-bounds.minX+1,bounds.maxY-bounds.minY+1,bounds.maxZ-bounds.minZ+1];
- return <ViewCanvas status={status} frame={frame} grid={grid} cameraKey={cameraKey}/>;
+ const status=usePreview(source,scope,(low+high-bounds.minY-bounds.maxY)/2,safeMode),frame:Vec3=[bounds.maxX-bounds.minX+1,bounds.maxY-bounds.minY+1,bounds.maxZ-bounds.minZ+1];
+ return <ViewCanvas status={status} frame={frame} grid={grid} cameraKey={cameraKey} safeMode={safeMode}/>;
 }
