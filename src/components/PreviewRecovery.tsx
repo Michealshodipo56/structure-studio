@@ -28,3 +28,14 @@ export default function PreviewRecovery({children,onBack,resetKey}:{children:(sa
   </section>;
  }}>{children(safe)}</PreviewBoundary>;
 }
+
+/** Keep the imported world in the parent when a map asset/canvas fails. */
+export function MapRecovery({children,onBack}:{children:(lightweight:boolean)=>ReactNode;onBack:()=>void}){
+ const [attempt,setAttempt]=useState(0),[lightweight,setLightweight]=useState(false);
+ return <PreviewBoundary key={attempt} onError={()=>{}} fallback={error=><section className="preview-recovery" role="alert" aria-label="Map recovery">
+  <strong>World map couldn’t open</strong>
+  <p>{previewFailureKind(error)==="chunk"?"A map asset could not load.":"The browser could not finish drawing this world."} Your original save remains unchanged and the indexed world is still open.</p>
+  <div><button type="button" onClick={()=>{setLightweight(true);setAttempt(n=>n+1);}}>Retry map in lightweight mode</button><button type="button" onClick={onBack}>Back to workspace</button></div>
+  <small>If the browser cannot recover, refresh and reopen the world.</small>
+ </section>}>{children(lightweight)}</PreviewBoundary>;
+}
