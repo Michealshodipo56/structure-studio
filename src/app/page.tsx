@@ -26,6 +26,7 @@ const dimensionName=(id:number)=>["Overworld","Nether","The End"][id]??"Dimensio
 const stringBounds=(b:Bounds)=>Object.fromEntries(fields.map(([k])=>[k,String(b[k])])) as Record<keyof Bounds,string>;
 const initialBounds=(dim:WorldDimension)=>{
   const c=dim.columns.find(c=>Number.isFinite(c.topMax))??dim.columns[0], b=dim.bounds;
+  if(!c)return {minX:b.minX,maxX:b.minX+15,minZ:b.minZ,maxZ:b.minZ+15,minY:b.minY,maxY:b.maxY};
   const low=Number.isFinite(c.topMin)?c.topMin:b.minY, high=Number.isFinite(c.topMax)?c.topMax:b.maxY;
   return {minX:c.x*16,maxX:c.x*16+15,minZ:c.z*16,maxZ:c.z*16+15,minY:Math.max(b.minY,high-247,low-6),maxY:Math.min(b.maxY,high+8)};
 };

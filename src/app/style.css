@@ -72,3 +72,4 @@
 .import-terrain-option input{margin-top:4px;accent-color:#54823c;flex-shrink:0;width:17px;height:17px}
 .import-terrain-option b,.import-terrain-option small{display:block}
 .import-terrain-option small{font-size:11px;line-height:1.35;margin-top:4px;color:#546b4c}
+@media(max-width:520px){.map-dock-controls{flex-wrap:wrap;justify-content:center}}
