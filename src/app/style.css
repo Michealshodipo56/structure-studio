@@ -66,3 +66,5 @@
 .map-hud:has(.map-generation-help){max-height:calc(100% - 145px);overflow:auto}
 .immersive-map canvas[data-map-mode=inspect]{cursor:crosshair}
 @media(max-width:520px){.map-dock-controls button{padding-inline:6px}.map-dock-controls button[title="Inspect original saved chunk"] span{display:none}}
+
+@media(max-width:520px){.map-hud[data-inspecting=true]{max-width:min(235px,calc(100% - 20px));max-height:calc(100% - 160px)}.map-hud[data-inspecting=true] .map-generation-help{max-width:210px}}
