@@ -7,7 +7,7 @@ export type OverviewSize={w:number;h:number};
  * an unloaded map. Always offer a useful central island view and a regional
  * view of the surrounding islands; Fit still targets actual saved chunks. */
 export function endIslandView(size:OverviewSize,regional=false):OverviewView {
- const span=regional?3800:420;
+ const span=regional?6000:420;
  return {x:0,z:0,scale:Math.max(.0001,Math.min(1.5,Math.min(Math.max(1,size.w),Math.max(1,size.h))/span))};
 }
 export type OverviewFrame={x:number;z:number;w:number;h:number;step:number};
@@ -39,7 +39,7 @@ function planFrame(view:OverviewView,size:OverviewSize,cap:number):OverviewFrame
  return {x,z,w,h,step};
 }
 export function planSeedOverview(view:OverviewView,size:OverviewSize,dimension=0):OverviewFrame[]{
- const coarse=planFrame(view,size,120),fine=planFrame(view,size,dimension===2?256:448);
+ const coarse=planFrame(view,size,120),fine=planFrame(view,size,dimension===2?320:448);
  if(!coarse)return [];
  return fine&&fine.step<coarse.step?[coarse,fine]:[coarse];
 }
@@ -59,7 +59,7 @@ export class SeedOverview{
  private stopped=false;
  private serial=0;
  constructor(private seed:string,private version:number,private dimension:number,private update:(state:"loading"|"ready"|"error")=>void){
-  this.worker=new Worker("/seed-map/worker.js?v=3");this.worker.onmessage=({data})=>{
+  this.worker=new Worker("/seed-map/worker.js?v=4");this.worker.onmessage=({data})=>{
    this.running=false;if(this.stopped)return;
    if(data.error){this.stopped=true;this.update("error");return;}
    const f=data.frame as OverviewFrame,canvas=document.createElement("canvas");canvas.width=f.w;canvas.height=f.h;

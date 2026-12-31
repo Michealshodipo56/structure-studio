@@ -17,7 +17,7 @@ const palettes={
 const sea=new Set([0,7,10,11,24,44,45,46,47,48,49,50]);
 let currentSeed='',enginePromise;
 async function init(){
- const res=await fetch('/seed-map/bedrock-biomes.wasm.gz?v=3',{cache:'force-cache'});
+ const res=await fetch('/seed-map/bedrock-biomes.wasm.gz?v=4',{cache:'force-cache'});
  if(!res.ok)throw Error('Seed overview engine could not load.');
  let bytes=new Uint8Array(await res.arrayBuffer());
  if(bytes[0]===31&&bytes[1]===139)bytes=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());

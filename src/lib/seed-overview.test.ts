@@ -39,6 +39,15 @@ test("pinned WASM engine returns deterministic actual biome IDs and approximate 
   const ids=new Uint8Array(e.memory.buffer,e.studio_biomes(),1),h=new Int16Array(e.memory.buffer,e.studio_heights(),1);
   assert.equal(ids[0]===9,land);assert.equal(h[0]>0,land);
  }
+ // Native Bedrock 26.60.6 confirmed end stone at Y53 at
+ // (-1464, -2392). The old coarse island-noise threshold labeled it void.
+ // A 16-block regional cell now samples its real surface-density center.
+ assert.equal(e.studio_sample(-368,-600,1,1,4),1);
+ assert.equal(new Uint8Array(e.memory.buffer,e.studio_biomes(),1)[0],9);
+ assert.equal(new Int16Array(e.memory.buffer,e.studio_heights(),1)[0],53);
+ // The regional approximation must not paint the known true central void.
+ assert.equal(e.studio_sample(78,78,1,1,4),1);
+ assert.equal(new Uint8Array(e.memory.buffer,e.studio_biomes(),1)[0],255);
  assert.equal(e.studio_seed(12345,0,10,1),0);
  assert.equal(e.studio_seed(12345,0,10,0),1);assert.ok(sample(124,128).every(v=>v===32));
 
