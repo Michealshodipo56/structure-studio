@@ -1,5 +1,5 @@
 import { loadTerrain } from "./leveldb";
-import { unpackSubchunk, type Column } from "./world";
+import { completeSurfaceVolume, unpackSubchunk, type Column } from "./world";
 import { blockColor } from "./block-appearance";
 import { isAir } from "./structure";
 
@@ -42,7 +42,16 @@ export async function loadColumnOverview(column:Column):Promise<OverviewTile>{
     }
    }catch{/* A corrupt/unsupported record does not get invented colors. */}
   }
-  const tile={colors,unreadable:valid===0,completeSurfaceVolume:Array.from({length:24},(_,i)=>i-4).every(y=>levels.has(y))};tiles.set(column,tile);return tile;
+  const tile={colors,unreadable:valid===0,completeSurfaceVolume:completeSurfaceVolume(column,levels)};tiles.set(column,tile);return tile;
  })().finally(()=>pending.delete(column));
  pending.set(column,job);return job;
+}
+
+/** A zero sample is transparent only when terrain is uncertain and an opted-in
+ * seed estimate can be drawn beneath it. Explicit saved void remains void. */
+export function overviewPaintColor(tile: OverviewTile|undefined,i:number,dimension:number,showEstimate:boolean):number{
+ if(tile?.unreadable)return 0x825644;
+ if(tile?.colors[i])return tile.colors[i];
+ if(showEstimate&&(!tile||!tile.completeSurfaceVolume))return 0;
+ return dimension===2?0x211c30:tile?0x364e40:0x52694b;
 }
