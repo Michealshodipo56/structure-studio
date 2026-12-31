@@ -75,3 +75,11 @@
 .preview-recovery{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:3;width:min(420px,calc(100% - 32px));max-width:calc(100% - 310px);margin-left:-110px;display:flex;flex-direction:column;gap:12px;background:#f7f6e9;color:#2b412d;padding:18px;border:1px solid #8eaf94;border-radius:12px;box-shadow:0 10px 26px #24402d34}
 .preview-recovery strong{font-size:18px}.preview-recovery p,.preview-recovery small{font-size:12px;line-height:1.55;margin:0}.preview-recovery div{display:flex;flex-wrap:wrap;gap:8px}.preview-recovery button{border:1px solid #91ae85;background:#e4ead7;border-radius:7px;color:#29462e;padding:8px 12px;font-size:12px;cursor:pointer;font-weight:700}.preview-recovery button:focus-visible{outline:2px solid #345d31;outline-offset:3px}
 @media(max-width:520px){.preview-recovery{max-width:calc(100% - 24px);margin-left:0;padding:12px;gap:8px;top:55%}.preview-recovery strong{font-size:15px}.preview-recovery p,.preview-recovery small{font-size:11px}}
+
+/* Keep selection summaries above the real (possibly multi-row) map dock. */
+.immersive-map .selection-hud{bottom:calc(var(--map-dock-height,82px) + 29px)}
+@media(max-width:520px){
+ .immersive-map .selection-hud{bottom:calc(var(--map-dock-height,100px) + 20px)}
+ .immersive-map .selection-hud[data-selected="false"]{display:none}
+ .map-generation-help .seed-map-explanation{display:none}
+}
