@@ -277,3 +277,30 @@ test("48,223 saved columns open as an index without decoding any surface; visibl
   assert.deepEqual(picked.size,[2,2,2]);assert.equal(picked.blocks.length,8);
   releaseColumnSurface(visible);assert.equal(visible.surfaceState,"pending");assert.equal(visible.colors.length,0);
 });
+
+test("chunk inspection distinguishes absent blocks, metadata-only chunks, deleted and legacy records",async()=>{
+ const {inspectChunk}=await import("./chunk-inspection");
+ const src=fixture();
+ const metadata=(x:number,z:number,tag:number)=>cat(le32(x),le32(z),bytes(tag));
+ const writes=logRecord(cat(le64(100),le32(7),
+  bytes(1),field(metadata(10,11,0x2b)),field(bytes(0)),
+  bytes(1),field(metadata(10,11,0x2c)),field(bytes(42)),
+  bytes(1),field(metadata(12,11,0x30)),field(bytes(10)),
+  bytes(1),field(metadata(13,11,0x30)),field(bytes(99)),
+  bytes(0),field(metadata(13,11,0x30)),
+  bytes(1),field(key(11,11,0)),field(bytes(99,1)),
+  bytes(1),field(key(11,11,-1)),field(subchunk("minecraft:stone",-1))));
+ src.set("000005.log",cat(src.get("000005.log")!,writes));
+ const world=await readWorld(asWorld(src),undefined,true,undefined,true),dim=world.dimensions[0];
+ const inspect=(x:number,z:number)=>inspectChunk(0,x,z,dim.columns.find(c=>c.x===x&&c.z===z),dim.evidence?.find(e=>e.x===x&&e.z===z));
+ const good=await inspect(-2,3);assert.equal(good.status,"readable");
+ assert.equal(good.subchunks[0].nonAir,true);assert.equal(good.subchunks[0].y,-1);
+ const metadataOnly=await inspect(10,11);assert.equal(metadataOnly.status,"metadata-only");assert.equal(metadataOnly.chunkVersion,42);
+ assert.deepEqual(metadataOnly.metadata,["Data3D","Version"]);
+ assert.equal((await inspect(12,11)).status,"legacy-terrain");
+ assert.equal((await inspect(13,11)).status,"not-stored");
+ const deleted=await inspect(2,3);assert.equal(deleted.status,"metadata-only");assert.equal(deleted.deletedSubchunks,1);
+ const partial=await inspect(11,11);assert.equal(partial.status,"partially-readable");
+ assert.match(partial.subchunks[0].error!,/Unsupported terrain subchunk version 99/);
+ assert.equal((await inspect(14,11)).status,"not-stored");
+});

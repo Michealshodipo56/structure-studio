@@ -7,6 +7,14 @@ export interface SubchunkRecord {
   x: number; z: number; y: number; dimension: number; data: Uint8Array;
 }
 type Key = Omit<SubchunkRecord, "data">;
+// Record metadata independently from subchunks. Metadata-only columns (or old
+// full-column terrain) must not be mistaken for unreadable modern blocks.
+export type ChunkEvidence={x:number;z:number;dimension:number;tags:number[];chunkVersion?:number;deletedSubchunks:number};
+const EVIDENCE_TAGS=new Set([0x2b,0x2c,0x2d,0x2e,0x30,0x36,0x76]);
+function evidenceKey(key:Uint8Array){
+  const tag=key.at(-1);if((key.length!==9&&key.length!==13)||tag===undefined||!EVIDENCE_TAGS.has(tag))return;
+  const v=dataView(key);return {x:v.getInt32(0,true),z:v.getInt32(4,true),dimension:key.length===13?v.getInt32(8,true):0,tag};
+}
 export type BlockEntityRecord=Omit<SubchunkRecord,"y">;
 function subchunkKey(key: Uint8Array): Key | undefined {
   if ((key.length !== 10 && key.length !== 14) || key[key.length - 2] !== 0x2f) return;
@@ -220,8 +228,8 @@ function replay(bytes: Uint8Array, onEntry: EntryHandler) {
     if (!r.done) throw new Error("Unexpected data after LevelDB write batch");
   }
 }
-type TerrainResult={subchunks:TerrainSubchunk[];blockEntities:TerrainEntity[]};
-type MemoryResult={subchunks:SubchunkRecord[];blockEntities:BlockEntityRecord[]};
+type TerrainResult={subchunks:TerrainSubchunk[];blockEntities:TerrainEntity[];evidence:ChunkEvidence[]};
+type MemoryResult={subchunks:SubchunkRecord[];blockEntities:BlockEntityRecord[];evidence:ChunkEvidence[]};
 export function readTerrainDb(files:LocalWorldFiles,progress?: (message:string)=>void,lazy?:false):Promise<MemoryResult>;
 export function readTerrainDb(files:LocalWorldFiles,progress:((message:string)=>void)|undefined,lazy:true,signal?:AbortSignal):Promise<TerrainResult>;
 export function readTerrainDb(files:LocalWorldFiles,progress:((message:string)=>void)|undefined,lazy:boolean,signal?:AbortSignal):Promise<TerrainResult>;
@@ -239,7 +247,9 @@ export async function readTerrainDb(files:LocalWorldFiles,progress?: (message:st
     (Number(n.split(".")[0]) === meta.previous || Number(n.split(".")[0]) >= meta.log));
   const latest = new Map<string,{version: bigint; hit?: TerrainSubchunk}>();
   const latestEntities=new Map<string,{version:bigint;hit?:TerrainEntity}>();
-  let retained=0,legacy=0,entityBytes=0;
+  let retained=0,entityBytes=0;
+  const chunkEvidence=new Map<string,{x:number;z:number;dimension:number;entries:Map<number,{version:bigint;present:boolean;chunkVersion?:number}>}>();
+  const deletedByColumn=new Map<string,number>();
   const cache=new TerrainCache();
   const copyOrIndex=(value:Uint8Array,location:Parameters<EntryHandler>[3]):TerrainData=>lazy&&location?{...location,length:value.length,cache}:Uint8Array.from(value);
   const memoryLength=(data:TerrainData|undefined)=>data instanceof Uint8Array?data.length:0;
@@ -254,7 +264,13 @@ export async function readTerrainDb(files:LocalWorldFiles,progress?: (message:st
         entityBytes+=(value&&(!lazy||!location)?value.length:0)-memoryLength(old?.hit?.data);
         if(entityBytes>32*MiB||(!old&&latestEntities.size>=(lazy?200_000:20_000)))throw new Error("World block data exceeds the import limit");
         latestEntities.set(id,{version,hit:value?{...entity,data:copyOrIndex(value,location)}:undefined});
-      }else if (value && (raw.length === 9 || raw.length === 13) && raw.at(-1) === 0x30) legacy++;
+      }else{
+        const k=evidenceKey(raw);if(!k)return;
+        const id=[k.dimension,k.x,k.z].join("/");let group=chunkEvidence.get(id);
+        if(!group){if(chunkEvidence.size>=300_000)throw new Error("This world exceeds the supported chunk metadata limit.");group={x:k.x,z:k.z,dimension:k.dimension,entries:new Map()};chunkEvidence.set(id,group);}
+        const old=group.entries.get(k.tag);if(old&&old.version>=version)return;
+        group.entries.set(k.tag,{version,present:value!==undefined,chunkVersion:(k.tag===0x2c||k.tag===0x76)&&value?.length===1?value[0]:undefined});
+      }
       return;
     }
     const id = [k.dimension,k.x,k.z,k.y].join("/");
@@ -281,10 +297,15 @@ export async function readTerrainDb(files:LocalWorldFiles,progress?: (message:st
   }
   signal?.throwIfAborted();
   const subchunks:TerrainSubchunk[]=[];
-  for(const entry of latest.values())if(entry.hit)subchunks.push(entry.hit);
+  for(const [key,entry] of latest){if(entry.hit)subchunks.push(entry.hit);else{const col=key.slice(0,key.lastIndexOf("/"));deletedByColumn.set(col,(deletedByColumn.get(col)??0)+1);}}
+  const evidence:ChunkEvidence[]=[];
+  for(const [id,group] of chunkEvidence){const tags=[...group.entries].filter(([,entry])=>entry.present).map(([tag])=>tag).sort((a,b)=>a-b);const deletedSubchunks=deletedByColumn.get(id)??0;deletedByColumn.delete(id);if(!tags.length&&!deletedSubchunks)continue;
+    evidence.push({x:group.x,z:group.z,dimension:group.dimension,tags,chunkVersion:group.entries.get(0x2c)?.chunkVersion??group.entries.get(0x76)?.chunkVersion,deletedSubchunks});}
+  for(const [id,deletedSubchunks] of deletedByColumn){const [dimension,x,z]=id.split("/").map(Number);evidence.push({x,z,dimension,tags:[],deletedSubchunks});}
+  chunkEvidence.clear();deletedByColumn.clear();
   latest.clear();
-  if (!subchunks.length) throw new Error(legacy ? "This world has legacy pre-palette terrain. Re-save it in a modern Bedrock version first." : "No saved Bedrock terrain subchunks found in this world.");
-  return {subchunks,blockEntities:[...latestEntities.values()].flatMap(e=>e.hit?[e.hit]:[])};
+  if (!subchunks.length) throw new Error(evidence.some(e=>e.tags.includes(0x30)) ? "This world has legacy pre-palette terrain. Re-save it in a modern Bedrock version first." : "No saved Bedrock terrain subchunks found in this world.");
+  return {subchunks,evidence,blockEntities:[...latestEntities.values()].flatMap(e=>e.hit?[e.hit]:[])};
 }
 export async function extractSubchunks(files:LocalWorldFiles,progress?:(message:string)=>void){
   return (await readTerrainDb(files,progress)).subchunks;
