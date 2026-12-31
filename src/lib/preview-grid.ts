@@ -99,8 +99,8 @@ export async function readPreviewGrid(dim:WorldDimension,box:Bounds,signal?:Abor
    const palettes=layers.map(l=>l.palette.map(p=>g.material(p.name,p.states)));
    for(let x=loX;x<=hiX;x++)for(let z=loZ;z<=hiZ;z++)for(let y=loY;y<=hiY;y++){
     const i=(x*16+z)*16+y,primary=(layers[0]&&palettes[0][layers[0].indices[i]])||0,secondary=(layers[1]&&palettes[1][layers[1].indices[i]])||0;
-    if(primary||secondary)g.put(ox+x,oy+y,oz+z,primary||secondary);
-    if(primary&&secondary)g.put(ox+x,oy+y,oz+z,secondary,true);
+    if(primary)g.put(ox+x,oy+y,oz+z,primary);
+    if(secondary)g.put(ox+x,oy+y,oz+z,secondary,true);
    }
   }catch(e){signal?.throwIfAborted();if(e instanceof PreviewStorageError)throw e;unreadable++;}
   processed++;
@@ -117,16 +117,20 @@ export async function readPreviewGrid(dim:WorldDimension,box:Bounds,signal?:Abor
 export async function structurePreviewGrid(structure:Structure,low:number,high:number,signal?:AbortSignal,minStep=1):Promise<PreviewGrid>{
  const size:Vec3=[structure.size[0],high-low+1,structure.size[2]],g=gridFor(size,minStep);
  let last=performance.now(),processed=0,savedPositions=0;
+ // Track secondary positions separately: some Bedrock templates preserve layer 1
+ // while explicitly leaving layer 0 unchanged (-1). Such a position is still saved.
+ const secondaryPositions=new Set<string>();
+ for(const b of structure.blocks)if(b.layer===1&&b.y>=low&&b.y<=high)secondaryPositions.add(b.x+"/"+b.y+"/"+b.z);
  // Retain both non-air layers, including water in waterlogged partial blocks.
  for(const layer of [0,1])for(const b of structure.blocks){
   if(b.layer!==layer||b.y<low||b.y>high)continue;
-  if(layer===0)savedPositions++;if(isAir(b.name))continue;
+  if(layer===0){savedPositions++;if(secondaryPositions.size)secondaryPositions.delete(b.x+"/"+b.y+"/"+b.z);}if(isAir(b.name))continue;
   const x=b.x,y=b.y-low,z=b.z;
-  g.put(x,y,z,g.material(b.name,b.states),layer===1&&!!g.get(x,y,z));
+  g.put(x,y,z,g.material(b.name,b.states),layer===1);
   if(++processed%4096===0&&performance.now()-last>10){signal?.throwIfAborted();await yieldBrowser();last=performance.now();}
  }
  signal?.throwIfAborted();
- return {...g.result(),savedPositions,unreadable:0,processed,total:structure.blocks.length};
+ return {...g.result(),savedPositions:savedPositions+secondaryPositions.size,unreadable:0,processed,total:structure.blocks.length};
 }
 /** Native exports use exact saved positions, independent of preview resolution.
  * Build an export plan from saved slabs; no arbitrary count cutoff. */
