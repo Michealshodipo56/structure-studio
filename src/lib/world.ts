@@ -2,6 +2,7 @@ import { NbtReader, tag, type NbtCompound } from "./nbt";
 import { readTerrainDb, loadTerrain, clearTerrainCache, terrainIsDeferred, type SubchunkRecord, type TerrainSubchunk, type TerrainEntity, type ChunkEvidence } from "./leveldb";
 import type { LocalWorldFiles } from "./world-files";
 import {readWorldMetadata,type WorldMetadata} from "./world-metadata";
+import {canPreviewEnd,emptyEnd} from "./world-dimensions";
 import { indexOf, isAir, type BlockState, type Structure } from "./structure";
 export type Bounds = { minX:number; maxX:number; minZ:number; maxZ:number; minY:number; maxY:number };
 export type PaletteBlock = { name:string; states:BlockState; raw:NbtCompound };
@@ -12,6 +13,14 @@ export type World = { dimensions:WorldDimension[]; warnings:string[];metadata?:W
 const NO_SURFACE = -32768;
 export const MAX_SELECTION = 524_288;
 const slots = 4096;
+/** A missing vertical record is not proof of air. End/Nether are non-negative;
+ * the modern Overworld includes four negative-Y subchunks. */
+export function completeSurfaceVolume(column: Pick<Column,"records">, levels: ReadonlySet<number>) {
+  const dimension=column.records[0]?.dimension;
+  const [minY,maxY]=dimension===1?[0,7]:dimension===2?[0,15]:[-4,19];
+  for(let y=minY;y<=maxY;y++)if(!levels.has(y))return false;
+  return true;
+}
 // Every unloaded column shares immutable zero-length arrays. Large world indexes
 // must not allocate two separate typed-array backing stores per chunk.
 const EMPTY_HEIGHTS=new Int16Array(0),EMPTY_COLORS=new Uint32Array(0);
@@ -86,7 +95,7 @@ export function loadColumnSurface(column:Column):Promise<void>{
         }
       }catch{/* Keep unreadable records indexed; checkout reports missing data. */}
     }
-    Object.assign(column,{heights,colors,names,topMin,topMax,surfaceState:valid?"ready":"unreadable",completeSurfaceVolume:Array.from({length:24},(_,i)=>i-4).every(y=>levels.has(y))});
+    Object.assign(column,{heights,colors,names,topMin,topMax,surfaceState:valid?"ready":"unreadable",completeSurfaceVolume:completeSurfaceVolume(column,levels)});
   })().finally(()=>surfaceJobs.delete(column));
   surfaceJobs.set(column,job);return job;
 }
@@ -94,15 +103,12 @@ export function releaseColumnSurface(column:Column){
   if(surfaceJobs.has(column)||column.surfaceState!=="ready")return;
   Object.assign(column,{heights:EMPTY_HEIGHTS,colors:EMPTY_COLORS,names:undefined,topMin:Infinity,topMax:-Infinity,surfaceState:"pending"});
 }
-function emptyEnd(evidence:WorldDimension["evidence"]=[]):WorldDimension{
- return {id:2,columns:[],bounds:{minX:-16,maxX:15,minZ:-16,maxZ:15,minY:0,maxY:255},rejected:0,blockEntities:[],evidence};
-}
 export async function readWorld(files: LocalWorldFiles, progress?: (message:string)=>void,lazy=false,signal?:AbortSignal,progressive=false): Promise<World> {
   const info=await readWorldMetadata(files);signal?.throwIfAborted();
   let terrain:Awaited<ReturnType<typeof readTerrainDb>>;
   try{terrain=await readTerrainDb(files,progress,lazy,signal);}catch(error){
     const metadata=info.metadata;
-    if(error instanceof Error&&error.message==="No saved Bedrock terrain subchunks found in this world."&&metadata?.seed&&metadata.generator==="infinite"){
+    if(error instanceof Error&&error.message==="No saved Bedrock terrain subchunks found in this world."&&canPreviewEnd(metadata)){
       const x=Math.floor((metadata.spawn?.[0]??0)/16)*16,z=Math.floor((metadata.spawn?.[2]??0)/16)*16;
       return {dimensions:[{id:0,columns:[],bounds:{minX:x,maxX:x+15,minZ:z,maxZ:z+15,minY:-64,maxY:319},rejected:0,blockEntities:[],evidence:[]},emptyEnd()],warnings:["No stored terrain yet. The local seed map can still explore this world."],metadata};
     }
@@ -147,7 +153,7 @@ export async function readWorld(files: LocalWorldFiles, progress?: (message:stri
   signal?.throwIfAborted();
   if(lazy){if(!progressive)clearTerrainCache((function*(){for(const d of dimensions)for(const c of d.columns)yield* c.records;})());warnings.push("Terrain is read locally on demand. Dark areas have no stored terrain records; Bedrock may omit untouched chunks even after visiting. Missing terrain can be previewed separately from the world seed when supported. Keep the original save unchanged while working.");}
   if(!dimensions.length)throw new Error("Terrain was found, but it uses unsupported subchunk encodings or is corrupt.");
-  if(info.metadata?.seed&&info.metadata.generator==="infinite"&&!dimensions.some(d=>d.id===2))dimensions.push(emptyEnd(evidence.filter(e=>e.dimension===2)));
+  if(canPreviewEnd(info.metadata)&&!dimensions.some(d=>d.id===2))dimensions.push(emptyEnd(evidence.filter(e=>e.dimension===2)));
   if(info.warning)warnings.push(info.warning);
   return {dimensions:dimensions.sort((a,b)=>a.id-b.id),warnings,metadata:info.metadata};
 }
