@@ -12,6 +12,9 @@ export type World = { dimensions:WorldDimension[]; warnings:string[];metadata?:W
 const NO_SURFACE = -32768;
 export const MAX_SELECTION = 524_288;
 const slots = 4096;
+// Every unloaded column shares immutable zero-length arrays. Large world indexes
+// must not allocate two separate typed-array backing stores per chunk.
+const EMPTY_HEIGHTS=new Int16Array(0),EMPTY_COLORS=new Uint32Array(0);
 export function unpackSubchunk(chunk: SubchunkRecord): Storage[] {
   const r = new NbtReader(chunk.data);
   const version = r.u8();
@@ -89,7 +92,7 @@ export function loadColumnSurface(column:Column):Promise<void>{
 }
 export function releaseColumnSurface(column:Column){
   if(surfaceJobs.has(column)||column.surfaceState!=="ready")return;
-  Object.assign(column,{heights:new Int16Array(0),colors:new Uint32Array(0),names:undefined,topMin:Infinity,topMax:-Infinity,surfaceState:"pending"});
+  Object.assign(column,{heights:EMPTY_HEIGHTS,colors:EMPTY_COLORS,names:undefined,topMin:Infinity,topMax:-Infinity,surfaceState:"pending"});
 }
 function emptyEnd(evidence:WorldDimension["evidence"]=[]):WorldDimension{
  return {id:2,columns:[],bounds:{minX:-16,maxX:15,minZ:-16,maxZ:15,minY:0,maxY:255},rejected:0,blockEntities:[],evidence};
@@ -114,6 +117,7 @@ export async function readWorld(files: LocalWorldFiles, progress?: (message:stri
     const items = columns.get(id);
     if (items) items.push(record); else {if(++columnCount>200_000)throw new Error("This world exceeds the 200,000 mapped chunk-column limit.");columns.set(id,[record]);}
   }
+  records.length=0; // Column lists now own the record references.
   const dimensions: WorldDimension[] = [], warnings: string[] = [];
   for (const [id,group] of groups) {
     const dim: WorldDimension = {id,columns:[],rejected:0,blockEntities:blockEntities.filter(b=>b.dimension===id),evidence:evidence.filter(e=>e.dimension===id),bounds:{minX:Infinity,maxX:-Infinity,minZ:Infinity,maxZ:-Infinity,minY:Infinity,maxY:-Infinity}};
@@ -124,7 +128,7 @@ export async function readWorld(files: LocalWorldFiles, progress?: (message:stri
       if(++visited%(progressive?4096:20)===0){progress?.((progressive?"Indexing chunk locations ":"Mapping terrain ")+visited+" / "+group.size);await new Promise(resolve=>setTimeout(resolve,0));}
       items.sort((a,b)=>b.y-a.y);
       const {x,z}=items[0],b=dim.bounds;
-      const column:Column={x,z,records:items,heights:new Int16Array(0),colors:new Uint32Array(0),topMin:Infinity,topMax:-Infinity,surfaceState:"pending"};
+      const column:Column={x,z,records:items,heights:EMPTY_HEIGHTS,colors:EMPTY_COLORS,topMin:Infinity,topMax:-Infinity,surfaceState:"pending"};
       if(!progressive){
         // Preserve eager validation on the legacy/test path.
         const readable:TerrainSubchunk[]=[];
@@ -141,7 +145,7 @@ export async function readWorld(files: LocalWorldFiles, progress?: (message:stri
     if(dim.columns.length)dimensions.push(dim);
   }
   signal?.throwIfAborted();
-  if(lazy){clearTerrainCache(records);warnings.push("Terrain is read locally on demand. Dark areas have no stored terrain records; Bedrock may omit untouched chunks even after visiting. Missing terrain can be previewed separately from the world seed when supported. Keep the original save unchanged while working.");}
+  if(lazy){if(!progressive)clearTerrainCache((function*(){for(const d of dimensions)for(const c of d.columns)yield* c.records;})());warnings.push("Terrain is read locally on demand. Dark areas have no stored terrain records; Bedrock may omit untouched chunks even after visiting. Missing terrain can be previewed separately from the world seed when supported. Keep the original save unchanged while working.");}
   if(!dimensions.length)throw new Error("Terrain was found, but it uses unsupported subchunk encodings or is corrupt.");
   if(info.metadata?.seed&&info.metadata.generator==="infinite"&&!dimensions.some(d=>d.id===2))dimensions.push(emptyEnd(evidence.filter(e=>e.dimension===2)));
   if(info.warning)warnings.push(info.warning);

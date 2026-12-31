@@ -33,7 +33,9 @@ function atlasFor(dimension:WorldDimension,seed:string|undefined){
  const previous=atlases.get(dimension);if(previous&&previous.seed===seed)return previous.atlas;
  previous?.atlas.clear();const atlas=new GeneratedAtlas();atlases.set(dimension,{seed,atlas});return atlas;
 }
-export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,children,generate,onGenerateChange,onMetadata,paused=false}:{metadata?:WorldMetadata;paused?:boolean;generate:boolean;onGenerateChange:(enabled:boolean)=>void;onMetadata:(metadata:WorldMetadata)=>void;dimension:WorldDimension;box:Bounds;selected:boolean;onBox:(box:Bounds)=>void;onClear:()=>void;children?:React.ReactNode}){
+export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,children,generate,onGenerateChange,onMetadata,paused=false,lightweight=false}:{metadata?:WorldMetadata;paused?:boolean;lightweight?:boolean;generate:boolean;onGenerateChange:(enabled:boolean)=>void;onMetadata:(metadata:WorldMetadata)=>void;dimension:WorldDimension;box:Bounds;selected:boolean;onBox:(box:Bounds)=>void;onClear:()=>void;children?:React.ReactNode}){
+ const lowMemory=lightweight||(typeof window!=="undefined"&&(window.matchMedia("(pointer: coarse)").matches||window.innerWidth<=700||(navigator as Navigator&{deviceMemory?:number}).deviceMemory!==undefined&&(navigator as Navigator&{deviceMemory?:number}).deviceMemory!<=4));
+ const [mapFailure,setMapFailure]=useState<Error|null>(null);
  const cv=useRef<HTMLCanvasElement>(null),stage=useRef<HTMLDivElement>(null),terrain=useRef<HTMLCanvasElement>(null);
  const [size,setSize]=useState<Size>({w:800,h:520}),[view,setView]=useState(()=>openingView(dimension,{w:800,h:520},generate&&seedOverviewVersion(metadata,dimension.id)!==null));
  const [anchor,setAnchor]=useState<MapPoint|null>(null),[hover,setHover]=useState<MapPoint|null>(null),[cursor,setCursor]=useState<MapPoint|null>(null),[mode,setMode]=useState<'select'|'pan'>('select');
@@ -106,13 +108,13 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
  // Reuse a small number of texture-atlas canvases. Hundreds of independent
  // canvases can exhaust the compositor even when each tile is tiny.
  function tile(c:Column,detail:boolean){
-  const pixels=detail?8:1,n=16*pixels,group=detail?4:16,gx=Math.floor(c.x/group),gz=Math.floor(c.z/group),key=(detail?'d/':'b/')+gx+'/'+gz;
+  const pixels=detail?(lowMemory?4:8):1,n=16*pixels,group=detail?4:16,gx=Math.floor(c.x/group),gz=Math.floor(c.z/group),key=(detail?'d/':'b/')+gx+'/'+gz;
   const sx=(c.x-gx*group)*n,sy=(c.z-gz*group)*n;
   let page=tiles.current.get(key);
   if(!page){
    const canvas=document.createElement('canvas');canvas.width=canvas.height=n*group;page={canvas,drawn:new Set()};
    // Evict least recently used pages, releasing their backing surfaces.
-   if(tiles.current.size>=80){const oldest=tiles.current.keys().next().value!;const prior=tiles.current.get(oldest)!;prior.canvas.width=prior.canvas.height=1;tiles.current.delete(oldest);}
+   if(tiles.current.size>=(lowMemory?32:80)){const oldest=tiles.current.keys().next().value!;const prior=tiles.current.get(oldest)!;prior.canvas.width=prior.canvas.height=1;tiles.current.delete(oldest);}
   }else tiles.current.delete(key);
   tiles.current.set(key,page);
   if(page.drawn.has(c))return {canvas:page.canvas,x:gx*group*16,z:gz*group*16,span:group*16};
@@ -135,7 +137,7 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
  },[dimension,columns,view,size]);
  // Sample saved terrain at distance, exact surface tiles when close. Each
  // camera move replaces the pending queue. Nothing blocks opening the world.
- const detailed=view.scale>=.65&&visible.length<=3600;
+ const detailed=view.scale>=.65&&visible.length<=(lowMemory?900:3600);
  const queueRef=useRef<{items:Column[];at:number;detail:boolean}>({items:[],at:0,detail:false}),running=useRef(false),mounted=useRef(false);
  function overviewColor(t:OverviewTile|undefined,i:number){
   return t?(t.unreadable?0x825644:t.colors[i]||(dimension.id===2?0x211c30:generate&&overviewVersion!==null&&!t.completeSurfaceVolume?0:0x364e40)):generate&&overviewVersion!==null?0:0x52694b;
@@ -148,10 +150,10 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
  }
  function stampOverview(c:Column){const page=overview.current.get(Math.floor(c.x/32)+"/"+Math.floor(c.z/32));if(page)paintOverview(c,cachedOverview(c),page);}
  useEffect(()=>{for(const p of overview.current.values())p.canvas.width=p.canvas.height=1;overview.current.clear();setVersion(v=>v+1);},[generate,overviewVersion]);
- useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;queueRef.current={items:[],at:0,detail:false};};},[]);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;queueRef.current={items:[],at:0,detail:false};for(const p of tiles.current.values())p.canvas.width=p.canvas.height=1;tiles.current.clear();for(const p of overview.current.values())p.canvas.width=p.canvas.height=1;overview.current.clear();for(const c of surfaces.current.keys())releaseColumnSurface(c);surfaces.current.clear();};},[]);
  useEffect(()=>{
   const keep=new Set(visible);for(const c of visible)if(c.surfaceState==="ready"){surfaces.current.delete(c);surfaces.current.set(c,true);}
-  for(const c of surfaces.current.keys()){if(surfaces.current.size<=4096)break;if(!detailed||!keep.has(c)){cachedOverview(c);releaseColumnSurface(c);surfaces.current.delete(c);}}
+  for(const c of surfaces.current.keys()){if(surfaces.current.size<=(lowMemory?1024:4096))break;if(!detailed||!keep.has(c)){cachedOverview(c);releaseColumnSurface(c);surfaces.current.delete(c);}}
   const items=detailed?visible.filter(c=>c.surfaceState==="pending"):visible.filter(c=>!cachedOverview(c));
   // Small close-up queues prioritize the camera. Broad queues retain the DB's
   // traversal order to reuse decoded table blocks rather than random reads.
@@ -171,10 +173,10 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
     const remaining=queueRef.current.items.length-queueRef.current.at,now=performance.now();
     if(queueRef.current.detail||!remaining||now-lastPaint>=100){setVersion(v=>v+1);setLoading(remaining);lastPaint=now;}
     await new Promise<void>(resolve=>setTimeout(resolve,16));
-  }}finally{running.current=false;}};
+  }}catch(error){if(mounted.current)setMapFailure(error instanceof Error?error:new Error("Map rendering interrupted"));}finally{running.current=false;}};
   void run();
- },[visible,detailed,view.x,view.z]);
- useEffect(()=>{const el=terrain.current,ctx=el?.getContext('2d',{alpha:false,willReadFrequently:true});if(!el||!ctx)return;const dpr=Math.min(1.5,window.devicePixelRatio||1),w=Math.round(size.w*dpr),h=Math.round(size.h*dpr);if(el.width!==w||el.height!==h){el.width=w;el.height=h;}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=dimension.id===2?'#211c30':'#172a23';ctx.fillRect(0,0,size.w,size.h);ctx.imageSmoothingEnabled=false;
+ },[visible,detailed,view.x,view.z,lowMemory]);
+ useEffect(()=>{const el=terrain.current,ctx=el?.getContext('2d',{alpha:false,willReadFrequently:true});if(!el)return;if(!ctx)throw Error("Map canvas unavailable");const dpr=Math.min(lowMemory?1:1.5,window.devicePixelRatio||1),w=Math.round(size.w*dpr),h=Math.round(size.h*dpr);if(el.width!==w||el.height!==h){el.width=w;el.height=h;}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=dimension.id===2?'#211c30':'#172a23';ctx.fillRect(0,0,size.w,size.h);ctx.imageSmoothingEnabled=false;
   if(generate)seedRaster.current?.draw(ctx,view,size);
   const grid=16*view.scale;if(grid>=64){ctx.strokeStyle='#2a3c32';ctx.lineWidth=1;ctx.beginPath();const x0=((size.w/2-view.x*view.scale)%grid+grid)%grid,y0=((size.h/2-view.z*view.scale)%grid+grid)%grid;for(let x=x0;x<size.w;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,size.h)}for(let y=y0;y<size.h;y+=grid){ctx.moveTo(0,y);ctx.lineTo(size.w,y)}ctx.stroke();}
   const d=16*view.scale;
@@ -184,11 +186,11 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
   // populated incrementally. Keep a bounded set of pages, never one canvas per chunk.
   if(!detailed){
    const groups=[...overviewGroups.entries()].filter(([,p])=>{const {x:left,y:top}=screen({x:p.x*512,z:p.z*512}),span=512*view.scale;return left+span>=0&&top+span>=0&&left<=size.w&&top<=size.h;});
-   if(groups.length<=256){
+   if(groups.length<=(lowMemory?64:256)){
     for(const [key,group] of groups){
      let p=overview.current.get(key);
      if(!p){const canvas=document.createElement("canvas");canvas.width=canvas.height=32*OVERVIEW_RESOLUTION;p={x:group.x,z:group.z,canvas};
-      if(overview.current.size>=256){const oldest=overview.current.keys().next().value!,prior=overview.current.get(oldest)!;prior.canvas.width=prior.canvas.height=1;overview.current.delete(oldest);}
+      if(overview.current.size>=(lowMemory?64:256)){const oldest=overview.current.keys().next().value!,prior=overview.current.get(oldest)!;prior.canvas.width=prior.canvas.height=1;overview.current.delete(oldest);}
       const g=canvas.getContext("2d",{willReadFrequently:true});if(g){const n=OVERVIEW_RESOLUTION,data=g.createImageData(canvas.width,canvas.height);for(const c of group.columns){const t=cachedOverview(c),sx=(c.x-group.x*32)*n,sy=(c.z-group.z*32)*n;for(let z=0;z<n;z++)for(let x=0;x<n;x++){const color=overviewColor(t,z*n+x),at=((sy+z)*canvas.width+sx+x)*4;data.data[at]=color>>16&255;data.data[at+1]=color>>8&255;data.data[at+2]=color&255;data.data[at+3]=color?255:0;}}g.putImageData(data,0,0);}
      }else overview.current.delete(key);
      overview.current.set(key,p);
@@ -210,13 +212,13 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
   // Upload each source page only after its changed pixels are written, then
   // composite it once instead of forcing a GPU flush for each individual chunk.
   for(const [canvas,t] of atlasDraws){if(canvas.width===1)continue;const {x:left,y:top}=screen(t);const span=t.span*view.scale;ctx.drawImage(canvas,left,top,span,span);}
- },[visible,view,size,version,detailed,overviewGroups,generatedVersion,generate,seedState]);
- useEffect(()=>{const el=cv.current,ctx=el?.getContext('2d');if(!el||!ctx)return;
-  const dpr=Math.min(1.5,window.devicePixelRatio||1),w=Math.round(size.w*dpr),h=Math.round(size.h*dpr);if(el.width!==w||el.height!==h){el.width=w;el.height=h;}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,size.w,size.h);
+ },[visible,view,size,version,detailed,overviewGroups,generatedVersion,generate,seedState,lowMemory]);
+ useEffect(()=>{const el=cv.current,ctx=el?.getContext('2d');if(!el)return;if(!ctx)throw Error("Map canvas unavailable");
+  const dpr=Math.min(lowMemory?1:1.5,window.devicePixelRatio||1),w=Math.round(size.w*dpr),h=Math.round(size.h*dpr);if(el.width!==w||el.height!==h){el.width=w;el.height=h;}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,size.w,size.h);
   const pending=anchor&&hover?{minX:Math.min(anchor.x,hover.x),maxX:Math.max(anchor.x,hover.x),minZ:Math.min(anchor.z,hover.z),maxZ:Math.max(anchor.z,hover.z)}:null;const r=pending??(selected?box:null);
   if(r){const {x:left,y:top}=screen({x:r.minX,z:r.minZ}),{x:right,y:bottom}=screen({x:r.maxX+1,z:r.maxZ+1});const w=right-left,h=bottom-top;if(w>0&&h>0){ctx.fillStyle='rgba(245,224,109,.18)';ctx.fillRect(left,top,w,h);ctx.strokeStyle='#ffd365';ctx.lineWidth=2.5;ctx.strokeRect(left,top,w,h);for(const [x,y] of [[left,top],[right,top],[left,bottom],[right,bottom]]){ctx.fillStyle='#233628';ctx.fillRect(x-7,y-7,14,14);ctx.strokeStyle='#fff6cb';ctx.lineWidth=2;ctx.strokeRect(x-6,y-6,12,12);}}}
   if(anchor&&!hover){const p=screen(anchor);ctx.fillStyle='#ffd365';ctx.fillRect(p.x-4,p.y-4,Math.max(8,view.scale),Math.max(8,view.scale));}
- },[dimension,view,size,box,selected,anchor,hover]);
+ },[dimension,view,size,box,selected,anchor,hover,lowMemory]);
  function relative(e:PointerEvent<HTMLCanvasElement>){const r=e.currentTarget.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
  function cornerAnchor(p:Point):MapPoint|null {if(!selected)return null;const corners=[{x:box.minX,z:box.minZ},{x:box.maxX+1,z:box.minZ},{x:box.minX,z:box.maxZ+1},{x:box.maxX+1,z:box.maxZ+1}];const i=corners.findIndex(c=>dist(screen(c),p)<14);if(i<0)return null;return[{x:box.maxX,z:box.maxZ},{x:box.minX,z:box.maxZ},{x:box.maxX,z:box.minZ},{x:box.minX,z:box.minZ}][i];}
  function down(e:PointerEvent<HTMLCanvasElement>){if(e.button===2)return;const p=relative(e);pointers.current.set(e.pointerId,p);e.currentTarget.setPointerCapture(e.pointerId);if(pointers.current.size===2){const [a,b]=[...pointers.current.values()];gesture.current={kind:'pinch',distance:Math.max(1,dist(a,b)),center:mid(a,b),view:liveView.current};suppressTap.current=true;setAnchor(null);setHover(null);return;}if(pointers.current.size>2)return;
@@ -229,6 +231,7 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
  function key(e:KeyboardEvent<HTMLCanvasElement>){const delta=60/view.scale;if(e.key==='Escape'){setAnchor(null);setHover(null);return;}if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','+','=','-'].includes(e.key)){e.preventDefault();if(e.key==='+'||e.key==='=')zoom(1.4);else if(e.key==='-')zoom(1/1.4);else scheduleView(v=>({...v,x:v.x+(e.key==='ArrowLeft'?-delta:e.key==='ArrowRight'?delta:0),z:v.z+(e.key==='ArrowUp'?-delta:e.key==='ArrowDown'?delta:0)}));}}
  const hoverKey=cursor?Math.floor(cursor.x/16)+'/'+Math.floor(cursor.z/16):null;const hoverCol=hoverKey?columns.get(hoverKey):undefined,hoverEvidence=hoverKey?evidence.get(hoverKey):undefined;
  const h=cursor?heightAt(cursor.x,cursor.z):null,blockName=cursor?nameAt(cursor.x,cursor.z):undefined;
+ if(mapFailure)throw mapFailure;
  return <div className="immersive-map" ref={stage}><canvas ref={terrain} className="map-terrain-layer" aria-hidden="true"/><canvas ref={cv} className="map-interaction-layer" tabIndex={0} aria-label="Top-down Minecraft world map. Drag or tap two corners to select a build; two-finger scroll or arrow keys pan, pinch or plus and minus zoom." data-map-mode={mode} onPointerDown={down} onPointerMove={move} onPointerUp={e=>up(e)} onPointerCancel={e=>up(e,true)} onLostPointerCapture={e=>{if(pointers.current.has(e.pointerId))up(e,true);}} onPointerLeave={()=>updateCursor(null)} onKeyDown={key}/>
  <div className="map-hud"><div className="hud-kicker">Overhead view <span>+X → · +Z ↓</span></div><div className="hud-coordinates">{cursor?`X ${cursor.x} · Y ${h??'—'} · Z ${cursor.z}`:'Move over the map'}</div>{blockName&&<div className="hud-help">{blockName.replace(/^minecraft:/,'').replaceAll('_',' ')}</div>}<div className="hud-help">{mode==='pan'?'Drag or two-finger scroll to pan.':anchor?'Choose the opposite corner.':selected?'Drag a corner to resize, or select another area.':'Drag a rectangle or tap two opposite corners.'}</div><div className="hud-help">Pinch / Ctrl + wheel to zoom · {view.scale>=.01?view.scale.toFixed(2):Number(view.scale.toPrecision(2))} px/block</div><div className="hud-help">{loading?(detailed?'Loading visible terrain · ':'Coloring saved map · ')+loading.toLocaleString()+' chunks left':!detailed?'Sampled terrain colors · zoom in for block detail':'Seed overview + saved blocks · brown: unreadable'}</div>{cursor&&<div className="hud-help">{hoverCol?hoverCol.surfaceState==="unreadable"?"Unreadable saved chunk":hoverCol.records.length+" saved subchunks"+(hoverCol.surfaceState==="ready"&&h===null&&dimension.id===0&&generate&&!hoverCol.completeSurfaceVolume?" · no saved surface here; seed estimate underneath":""):hoverEvidence?.tags.includes(48)?"Legacy terrain record":hoverEvidence?"No active block records":generate&&generated.has(Math.floor(cursor.x/16),Math.floor(cursor.z/16),4)?"Generated seed preview · no saved blocks":seedState==="ready"?"Seed biome estimate · no saved blocks":"No stored terrain records"}</div>}
  <div className="map-generation-help">

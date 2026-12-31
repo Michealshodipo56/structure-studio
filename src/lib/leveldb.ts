@@ -199,22 +199,39 @@ async function table(bytes: Uint8Array, onEntry: EntryHandler, source?:WorldFile
     throw new Error("Unsupported LevelDB table footer");
   const f = new Reader(bytes.subarray(footer,footer + 40)); f.varint(); f.varint();
   const index = await tableBlock(bytes,f,footer);
-  let visitedBlocks=0;
-  for (const [,handle] of entries(index)) {
+  // Browser decompression streams have a per-block scheduling cost. Decode a
+  // small batch in parallel, but publish in index order so sequence/tombstone
+  // reconciliation remains identical. Keep the worst-case decoded batch
+  // bounded to four 16 MiB blocks; bigger compressed inputs are handled alone.
+  const batch:BlockLocation[]=[];
+  let lastYield=performance.now();
+  async function flush(){
+    if(!batch.length)return;
     signal?.throwIfAborted();
-    if(signal&&++visitedBlocks%128===0){await new Promise(resolve=>setTimeout(resolve,0));signal.throwIfAborted();}
-    const location = new Reader(handle);
-    const offset=location.varint(),size=location.varint();
-    if(size>MAX_BLOCK||offset+size+5>footer)throw new Error("Invalid LevelDB table block");
-    const blockLocation={offset,size,crc:dataView(bytes).getUint32(offset+size+1,true)};
-    const block=await decodeTableBlock(bytes.subarray(offset,offset+size+5),size);
-    for (const [key,value] of entries(block)) {
-      if (key.length < 8) throw new Error("Invalid LevelDB internal key");
-      const ver = dataView(key).getBigUint64(key.length - 8,true), type = Number(ver & BigInt(255));
-      if (type > 1) throw new Error("Unsupported LevelDB entry type");
-      onEntry(key.subarray(0,key.length - 8), ver >> BigInt(8),type ? value : undefined,source&&type?{file:source,block:blockLocation,offset:value.byteOffset-block.byteOffset}:undefined);
+    const locations=batch.splice(0);
+    const blocks=await Promise.all(locations.map(({offset,size})=>decodeTableBlock(bytes.subarray(offset,offset+size+5),size)));
+    signal?.throwIfAborted();
+    for(let i=0;i<blocks.length;i++){
+      const block=blocks[i],blockLocation=locations[i];
+      for(const [key,value] of entries(block)){
+        if(key.length<8)throw new Error("Invalid LevelDB internal key");
+        const ver=dataView(key).getBigUint64(key.length-8,true),type=Number(ver&BigInt(255));
+        if(type>1)throw new Error("Unsupported LevelDB entry type");
+        onEntry(key.subarray(0,key.length-8),ver>>BigInt(8),type?value:undefined,source&&type?{file:source,block:blockLocation,offset:value.byteOffset-block.byteOffset}:undefined);
+      }
     }
+    // Yield according to elapsed work rather than after every small file or
+    // fixed block count. Avoid throttled timer overhead on mobile.
+    if(signal&&performance.now()-lastYield>=32){await new Promise(resolve=>setTimeout(resolve,0));signal.throwIfAborted();lastYield=performance.now();}
   }
+  for(const [,raw] of entries(index)){
+    signal?.throwIfAborted();
+    const {offset,size}=handle(new Reader(raw),footer);
+    if(size>128*1024)await flush();
+    batch.push({offset,size,crc:dataView(bytes).getUint32(offset+size+1,true)});
+    if(batch.length>=4||size>128*1024)await flush();
+  }
+  await flush();
 }
 function replay(bytes: Uint8Array, onEntry: EntryHandler) {
   for (const record of logs(bytes)) {
@@ -281,29 +298,45 @@ export async function readTerrainDb(files:LocalWorldFiles,progress?: (message:st
     if (retained > 64 * MiB) throw new Error("The active terrain journal exceeds the 64 MiB in-memory limit. Close the world in Minecraft and export a fresh copy.");
     latest.set(id,{version,hit:value ? {...k,data:copyOrIndex(value,location)} : undefined});
   };
-  let completed = 0; const total = meta.files.size + journal.length;
-  for (const [id,size] of meta.files) {
-    signal?.throwIfAborted();
-    progress?.("Reading database file " + (++completed) + " / " + total);
-    const matches = tables.get(id)??[];
-    if (matches.length !== 1 || matches[0].size !== size) throw new Error("Missing, duplicate or truncated active LevelDB table " + id);
-    await table(await matches[0].read(),collect,lazy?matches[0]:undefined,signal);
-    if(lazy)await new Promise(resolve=>setTimeout(resolve,0));
+  let completed=0,lastProgress=0,lastYield=performance.now();const total=meta.files.size+journal.length;
+  const activeTables=[...meta.files].map(([id,size])=>{
+    const matches=tables.get(id)??[];
+    if(matches.length!==1||matches[0].size!==size)throw new Error("Missing, duplicate or truncated active LevelDB table "+id);
+    return matches[0];
+  });
+  function report(){
+    completed++;
+    const now=performance.now();
+    if(completed===1||completed===total||now-lastProgress>=100){progress?.("Reading database file "+completed+" / "+total);lastProgress=now;}
   }
-  for (const [,file] of journal) {
+  // Read at most one small upcoming file while indexing the current one.
+  // Store rejections as values until awaited so cancellation cannot cause an
+  // unhandled rejection. Large tables are never simultaneously buffered.
+  type ReadResult={bytes:Uint8Array}|{error:unknown};
+  const read=(file:WorldFile):Promise<ReadResult>=>file.read().then(bytes=>({bytes}),error=>({error}));
+  let next:Promise<ReadResult>|undefined;
+  for(let i=0;i<activeTables.length;i++){
+    signal?.throwIfAborted();report();
+    const file=activeTables[i],result=await(next??read(file));next=undefined;
+    if("error" in result)throw result.error;
     signal?.throwIfAborted();
-    progress?.("Reading database file " + (++completed) + " / " + total);
-    replay(await file.read(),collect);
+    const upcoming=activeTables[i+1];
+    if(file.size<=8*MiB&&upcoming&&upcoming.size<=8*MiB)next=read(upcoming);
+    await table(result.bytes,collect,lazy?file:undefined,signal);
+    if(signal&&performance.now()-lastYield>=32){await new Promise(resolve=>setTimeout(resolve,0));signal.throwIfAborted();lastYield=performance.now();}
+  }
+  for(const [,file] of journal){
+    signal?.throwIfAborted();report();replay(await file.read(),collect);
   }
   signal?.throwIfAborted();
   const subchunks:TerrainSubchunk[]=[];
   for(const [key,entry] of latest){if(entry.hit)subchunks.push(entry.hit);else{const col=key.slice(0,key.lastIndexOf("/"));deletedByColumn.set(col,(deletedByColumn.get(col)??0)+1);}}
+  latest.clear(); // Drop the temporary version/key index before building column metadata.
   const evidence:ChunkEvidence[]=[];
   for(const [id,group] of chunkEvidence){const tags=[...group.entries].filter(([,entry])=>entry.present).map(([tag])=>tag).sort((a,b)=>a-b);const deletedSubchunks=deletedByColumn.get(id)??0;deletedByColumn.delete(id);if(!tags.length&&!deletedSubchunks)continue;
     evidence.push({x:group.x,z:group.z,dimension:group.dimension,tags,chunkVersion:group.entries.get(0x2c)?.chunkVersion??group.entries.get(0x76)?.chunkVersion,deletedSubchunks});}
   for(const [id,deletedSubchunks] of deletedByColumn){const [dimension,x,z]=id.split("/").map(Number);evidence.push({x,z,dimension,tags:[],deletedSubchunks});}
   chunkEvidence.clear();deletedByColumn.clear();
-  latest.clear();
   if (!subchunks.length) throw new Error(evidence.some(e=>e.tags.includes(0x30)) ? "This world has legacy pre-palette terrain. Re-save it in a modern Bedrock version first." : "No saved Bedrock terrain subchunks found in this world.");
   return {subchunks,evidence,blockEntities:[...latestEntities.values()].flatMap(e=>e.hit?[e.hit]:[])};
 }
