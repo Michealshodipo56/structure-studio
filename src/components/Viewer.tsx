@@ -28,7 +28,7 @@ function usePreview(source:GridSource,scope:object,offset:number){
      const stopPartial=()=>partialAbort.abort();signal.addEventListener("abort",stopPartial,{once:true});
      let grid:PreviewGrid;
      try{
-      grid=await source(signal,step,(done,total)=>update({message:"Reading saved terrain · "+done.toLocaleString()+" / "+total.toLocaleString()}),partial=>{
+      grid=await source(signal,step,(done,total)=>update({message:"Reading native terrain · "+done.toLocaleString()+" / "+total.toLocaleString()}),partial=>{
        // Initial loads may display a real, incomplete snapshot. On crop changes,
        // keep the last real mesh steady until the full new mesh is ready.
        void buildPreviewMesh(partial,partialAbort.signal,undefined,100_000).then(mesh=>{
@@ -98,9 +98,9 @@ function ViewCanvas({status,frame,grid=true,cameraKey=0}:{status:PreviewStatus;f
   <OrbitControls makeDefault enableDamping minDistance={.3} maxDistance={distance*7}/>
  </Canvas>
  <div className="region-preview-status" role="status" aria-live="polite" data-preview-state={status.error?"error":showingPrevious?"updating":status.message?"loading":"ready"}>
-  {status.message&&<><b>{status.message}</b>{showingPrevious?<span>Showing the previous height until the new preview is ready.</span>:!mesh&&<span>Only saved blocks will appear here when the preview is ready.</span>}</>}
+  {status.message&&<><b>{status.message}</b>{showingPrevious?<span>Showing the previous height until the new preview is ready.</span>:!mesh&&<span>Native blocks will appear here when the preview is ready.</span>}</>}
   {status.error&&<b className="region-preview-error">{status.error}</b>}
-  {display&&<>{display.partial&&<b>Partial preview · more terrain is loading</b>}<b>{display.grid.step===1?"Block-resolution preview":`Whole-region overview · ${display.grid.step} blocks per voxel`}</b><span>{display.grid.step>1?"Coarse visual detail only; exports retain original blocks.": "Actual saved block coordinates; materials and some shapes are approximate."}</span>{display.grid.unreadable>0&&<span>{display.grid.unreadable.toLocaleString()} unreadable saved records omitted from preview.</span>}{!display.partial&&display.grid.savedPositions<display.grid.size[0]*display.grid.size[1]*display.grid.size[2]&&<span>Unstored positions remain empty in this preview.</span>}{!showingPrevious&&!display.partial&&mesh?.faces===0&&<span>No non-air blocks in this height range.</span>}</>}
+  {display&&<>{display.partial&&<b>Partial preview · more terrain is loading</b>}<b>{display.grid.step===1?"Block-resolution preview":`Whole-region overview · ${display.grid.step} blocks per voxel`}</b><span>{display.grid.step>1?"Coarse visual detail only; exports retain original blocks.": "Actual native block coordinates; materials and some shapes are approximate."}</span>{display.grid.unreadable>0&&<span>{display.grid.unreadable.toLocaleString()} unreadable saved records omitted from preview.</span>}{!display.partial&&display.grid.savedPositions<display.grid.size[0]*display.grid.size[1]*display.grid.size[2]&&<span>Unstored positions remain empty in this preview.</span>}{!showingPrevious&&!display.partial&&mesh?.faces===0&&<span>No non-air blocks in this height range.</span>}</>}
  </div>
  </>;
 }
