@@ -10,7 +10,7 @@ export function generatedSelectionDimension(dim:WorldDimension,metadata:WorldMet
  // The real stored bounds remain the camera's fit target. Only selection can
  // extend into the finite legal engine-coordinate range of an infinite world.
  const limit=1874980*16-1;
- return {...dim,bounds:{minX:Math.min(-limit,dim.bounds.minX),maxX:Math.max(limit,dim.bounds.maxX),minZ:Math.min(-limit,dim.bounds.minZ),maxZ:Math.max(limit,dim.bounds.maxZ),minY:Math.min(-64,dim.bounds.minY),maxY:Math.max(319,dim.bounds.maxY)}};
+ return {...dim,bounds:{minX:Math.min(-limit,dim.bounds.minX),maxX:Math.max(limit,dim.bounds.maxX),minZ:Math.min(-limit,dim.bounds.minZ),maxZ:Math.max(limit,dim.bounds.maxZ),minY:Math.min(dim.id===2?0:-64,dim.bounds.minY),maxY:Math.max(dim.id===2?255:319,dim.bounds.maxY)}};
 }
 export function planNativeVolume(dim:WorldDimension,box:Bounds,hasCached:(x:number,z:number)=>boolean=()=>false){
  const saved=new Set(dim.columns.map(c=>key(c.x,c.z))),known=new Set((dim.evidence??[]).filter(e=>e.tags.length||e.deletedSubchunks).map(e=>key(e.x,e.z)));
@@ -30,7 +30,7 @@ export function planNativeVolume(dim:WorldDimension,box:Bounds,hasCached:(x:numb
  }
  return {wanted,batches:[...groups.values()],tooWide};
 }
-export function decodeNativeVolume(value:unknown,batch:TerrainBatch):Column[]{
+export function decodeNativeVolume(value:unknown,batch:TerrainBatch,expectedDimension=0):Column[]{
  if(!value||typeof value!=="object")throw Error("Invalid generated block response");
  const v=value as {source?:string;version?:string;records?:unknown[]};
  if(v.source!=="bedrock-generated-blocks"||v.version!==ENGINE_VERSION||!Array.isArray(v.records)||v.records.length>batch.w*batch.d*24)throw Error("Invalid native chunk data");
@@ -38,10 +38,10 @@ export function decodeNativeVolume(value:unknown,batch:TerrainBatch):Column[]{
  for(const item of v.records){
   if(!item||typeof item!=="object")throw Error("Invalid generated subchunk");
   const {x,z,y,dimension,data}=item as {x?:number;z?:number;y?:number;dimension?:number;data?:unknown};
-  if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)||!Number.isSafeInteger(y)||dimension!==0||x!<batch.x||x!>=batch.x+batch.w||z!<batch.z||z!>=batch.z+batch.d||y!< -4||y!>19||typeof data!=="string"||data.length>512*1024)throw Error("Generated record outside requested chunk");
+  if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)||!Number.isSafeInteger(y)||dimension!==expectedDimension||x!<batch.x||x!>=batch.x+batch.w||z!<batch.z||z!>=batch.z+batch.d||y!<(expectedDimension===2?0:-4)||y!>(expectedDimension===2?15:19)||typeof data!=="string"||data.length>512*1024)throw Error("Generated record outside requested chunk");
   const raw=Uint8Array.from(atob(data),c=>c.charCodeAt(0));bytes+=raw.length;if(bytes>2*1024*1024)throw Error("Generated chunk payload too large");
   const k=key(x!,z!),id=k+"/"+y;if(unique.has(id))throw Error("Duplicate generated subchunk");unique.add(id);
-  const record:SubchunkRecord={x:x!,z:z!,y:y!,dimension:0,data:raw};unpackSubchunk(record);
+  const record:SubchunkRecord={x:x!,z:z!,y:y!,dimension:expectedDimension,data:raw};unpackSubchunk(record);
   let column=groups.get(k);if(!column){column={x:x!,z:z!,records:[],heights:new Int16Array(0),colors:new Uint32Array(0),topMin:Infinity,topMax:-Infinity,surfaceState:"pending"};groups.set(k,column);}column.records.push(record);
  }
  if(groups.size!==batch.w*batch.d)throw Error("Incomplete generated chunk batch");
@@ -61,12 +61,12 @@ export async function fillNativeVolume(dim:WorldDimension,box:Bounds,metadata:Wo
   signal.throwIfAborted();progress("Generating native 3D terrain · "+complete+" / "+plan.wanted.size+" chunks");
   let result:unknown;
   for(let attempt=0;;attempt++){
-   const response=await fetch("/api/terrain",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:"blocks",seed,version:ENGINE_VERSION,...batch}),signal});
+   const response=await fetch("/api/terrain",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:"blocks",seed,version:ENGINE_VERSION,dimension:dim.id,...batch}),signal});
    if(response.status===429&&attempt<3){progress("Terrain engine busy · retrying automatically");await wait(Math.max(5000,Math.min(60000,(Number(response.headers.get("Retry-After"))||15)*1000)));continue;}
    if(!response.ok)throw Error("Native terrain generation failed ("+response.status+"). Your saved blocks remain unchanged.");
    result=await response.json();break;
   }
-  for(const c of decodeNativeVolume(result,batch)){const k=key(c.x,c.z);if(plan.wanted.has(k)&&!cache.has(k)){cache.set(k,c);complete++;}}
+  for(const c of decodeNativeVolume(result,batch,dim.id)){const k=key(c.x,c.z);if(plan.wanted.has(k)&&!cache.has(k)){cache.set(k,c);complete++;}}
  }
  const added=[...plan.wanted].flatMap(k=>{const c=cache.get(k);return c?[c]:[]});
  // Keep recent generated columns bounded across selections. The returned preview

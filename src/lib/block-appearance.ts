@@ -3,7 +3,7 @@ const dyes:Record<string,number>={white:0xe9e6dc,orange:0xe28b31,magenta:0xb950b
 export function blockColor(name:string):number {
  const n=name.toLowerCase().replace(/^minecraft:/,'');
  for(const dye of Object.keys(dyes).sort((a,b)=>b.length-a.length))if(n.startsWith(dye+'_')&&/wool|concrete|terracotta|glass|carpet|banner/.test(n))return dyes[dye];
- if(/water/.test(n))return 0x437cb8;if(/lava/.test(n))return 0xe88330;if(/snow|ice/.test(n))return 0xd4e9ed;
+ if(/^(end_stone|end_bricks)/.test(n))return 0xd6cf9a;if(/water/.test(n))return 0x437cb8;if(/lava/.test(n))return 0xe88330;if(/snow|ice/.test(n))return 0xd4e9ed;
  if(/spruce.*leaves|dark_oak.*leaves/.test(n))return 0x3c7139;if(/leaves|moss|vine|grass|fern/.test(n)&&!/path/.test(n))return 0x659c48;
  if(/gold|yellow/.test(n))return 0xdcae45;if(/diamond|prismarine|emerald/.test(n))return 0x4eaf92;
  if(/sandstone|sand|birch/.test(n))return 0xcfb77e;if(/gravel/.test(n))return 0x9a9389;

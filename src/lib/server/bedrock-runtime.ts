@@ -55,16 +55,26 @@ system.afterEvents.scriptEventReceive.subscribe(async event=>{
  if(event.id!=="studio:surface"||busy)return;
  busy=true;
  try{
-  const {x,z,w,d,n,capture}=JSON.parse(event.message),dim=world.getDimension("overworld");
+  const {x,z,w,d,n,capture,dimension}=JSON.parse(event.message),dim=world.getDimension(dimension===2?"the_end":"overworld");
   await world.tickingAreaManager.createTickingArea("studio",{dimension:dim,from:{x:x*16,y:0,z:z*16},to:{x:(x+w)*16-1,y:0,z:(z+d)*16-1}});
   let sampled=0;
   for(let cz=z;cz<z+d;cz++)for(let cx=x;cx<x+w;cx++){
    if(capture){
     // The engine does not persist untouched chunks by design. Dirty and restore
     // an ordinary bottom block in this DISPOSABLE seed world, never a user save.
-    const bottom=dim.getBlock({x:cx*16,y:-64,z:cz*16});
+    const bottom=dim.getBlock({x:cx*16,y:dimension===2?0:-64,z:cz*16});
     if(!bottom)throw Error("Missing loaded chunk");
     const original=bottom.permutation;bottom.setType(original.type.id==="minecraft:stone"?"minecraft:bedrock":"minecraft:stone");bottom.setPermutation(original);
+   }
+   // End void chunks may not be present in LevelDB at all. Only classify a
+   // generated column as empty after the engine has checked every X/Z.
+   if(capture&&dimension===2){
+    let empty=true;
+    for(let j=0;j<16&&empty;j++)for(let i=0;i<16;i++){
+     const block=dim.getTopmostBlock({x:cx*16+i,z:cz*16+j});
+     if(block&&block.typeId!=="minecraft:air"){empty=false;break;}
+    }
+    if(empty)console.warn("STUDIO_VOID "+JSON.stringify({x:cx,z:cz}));
    }
    for(let i=0;i<n;i++){const row=[];for(let j=0;j<n;j++){const top=dim.getTopmostBlock({x:cx*16+Math.floor((j+.5)*16/n),z:cz*16+Math.floor((i+.5)*16/n)});row.push(top?[top.typeId,top.y]:["minecraft:air",-32768]);}console.warn("STUDIO_ROW "+JSON.stringify({x:cx,z:cz,i,row}));}
    if(++sampled%(n===4?8:1)===0)await system.waitTicks(1);
@@ -90,7 +100,7 @@ async function runTerrain(request:TerrainRequest,capture:boolean):Promise<{tiles
  const proc=spawn(path.join(root,"bedrock_server"),[],{cwd:session,env:{...process.env,LD_LIBRARY_PATH:root},stdio:["pipe","pipe","pipe"]});
  const exit=new Promise<void>(resolve=>{proc.once("close",()=>resolve());proc.once("error",()=>resolve());});
  proc.stderr.resume();proc.stdin.on("error",()=>{});
- let tiles:TerrainTile[];
+ let tiles:TerrainTile[];const verifiedVoid=new Set<string>();
  try{tiles=await new Promise<TerrainTile[]>((resolve,reject)=>{
   const tiles=new Map<string,TerrainTile>();let started=false;
   const timer=setTimeout(()=>fail("Engine generation timed out"),115000);
@@ -99,7 +109,13 @@ async function runTerrain(request:TerrainRequest,capture:boolean):Promise<{tiles
   proc.once("error",()=>fail("Engine could not start"));proc.once("close",()=>fail("Engine stopped before generation completed"));
   lines.on("line",line=>{
    const ready=line.indexOf("STUDIO_READY ");
-   if(ready>=0&&!started){if(line.slice(ready+13).trim()!==request.seed){fail("Engine seed mismatch");return;}started=true;proc.stdin.write("scriptevent studio:surface "+JSON.stringify({x:request.x,z:request.z,w:request.w,d:request.d,n:request.n,capture})+"\n");}
+   if(ready>=0&&!started){if(line.slice(ready+13).trim()!==request.seed){fail("Engine seed mismatch");return;}started=true;proc.stdin.write("scriptevent studio:surface "+JSON.stringify({x:request.x,z:request.z,w:request.w,d:request.d,n:request.n,capture,dimension:request.dimension??0})+"\n");}
+   const emptyAt=line.indexOf("STUDIO_VOID ");
+   if(emptyAt>=0){try{
+    const {x,z}=JSON.parse(line.slice(emptyAt+12));
+    if(!capture||request.dimension!==2||!Number.isInteger(x)||!Number.isInteger(z)||x<request.x||x>=request.x+request.w||z<request.z||z>=request.z+request.d)throw Error();
+    verifiedVoid.add(x+"/"+z);
+   }catch{fail("Engine produced invalid void proof");}}
    const at=line.indexOf("STUDIO_ROW ");
    if(at>=0){try{
     const {x,z,i,row}=JSON.parse(line.slice(at+11)) as {x:number;z:number;i:number;row:SurfaceSample[]};
@@ -120,10 +136,20 @@ async function runTerrain(request:TerrainRequest,capture:boolean):Promise<{tiles
   for(const name of await fs.readdir(db)){
    const file=path.join(db,name),info=await fs.stat(file);if(info.isFile())files.set(name,{size:info.size,read:async()=>new Uint8Array(await fs.readFile(file))});
   }
-  const saved=await readTerrainDb(files);
-  records=saved.subchunks.filter(r=>r.dimension===0&&r.x>=request.x&&r.x<request.x+request.w&&r.z>=request.z&&r.z<request.z+request.d);
+  let saved:{subchunks:SubchunkRecord[];blockEntities:unknown[];evidence:unknown[]};
+  try{saved=await readTerrainDb(files);}catch(e){
+   if(request.dimension!==2||verifiedVoid.size!==request.w*request.d||!(e instanceof Error)||e.message!=="No saved Bedrock terrain subchunks found in this world.")throw e;
+   saved={subchunks:[],blockEntities:[],evidence:[]};
+  }
+  records=saved.subchunks.filter(r=>r.dimension===(request.dimension??0)&&r.x>=request.x&&r.x<request.x+request.w&&r.z>=request.z&&r.z<request.z+request.d);
   const columns=new Set<string>();let bytes=0;
   for(const r of records){unpackSubchunk(r);columns.add(r.x+"/"+r.z);bytes+=r.data.length;}
+  // A validated all-air column is encoded as empty storage layers. This is
+  // confirmed native void, not a guess from missing records in the user's save.
+  for(const k of verifiedVoid)if(!columns.has(k)){
+   const [x,z]=k.split("/").map(Number);for(let y=0;y<16;y++)records.push({x,z,y,dimension:2,data:Uint8Array.of(9,0,y)});
+   columns.add(k);bytes+=48;
+  }
   if(columns.size!==request.w*request.d||bytes>2*1024*1024)throw Error("Engine returned incomplete or excess native chunk data");
  }
  return {tiles,records};
