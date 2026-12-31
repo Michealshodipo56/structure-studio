@@ -4,7 +4,7 @@ import type {PointerEvent,KeyboardEvent} from "react";
 import {loadColumnSurface,releaseColumnSurface,type Bounds,type WorldDimension,type Column} from "@/lib/world";
 import {selectionBounds,type MapPoint} from "@/lib/map-selection";
 import {cachedOverview,loadColumnOverview,OVERVIEW_RESOLUTION,type OverviewTile} from "@/lib/terrain-overview";
-import {ENGINE_VERSION,terrainAvailability,planTerrainBatches,type TerrainTile} from "@/lib/seed-terrain";
+import {ENGINE_VERSION,terrainAvailability,planProgressiveTerrain,type TerrainTile} from "@/lib/seed-terrain";
 import {parseLevelDat,MAX_METADATA_SIZE,type WorldMetadata} from "@/lib/world-metadata";
 import {inspectChunk,inspectionMessages,type ChunkInspection} from "@/lib/chunk-inspection";
 import {GeneratedAtlas} from "@/lib/generated-atlas";
@@ -25,7 +25,14 @@ function openingView(dim:WorldDimension,s:Size):View{
  return {x:closest.x*16+8,z:closest.z*16+8,scale:Math.max(1.5,Math.min(3,s.w/500))};
 }
 const clamp=(n:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,n));
-export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,children}:{metadata?:WorldMetadata;dimension:WorldDimension;box:Bounds;selected:boolean;onBox:(box:Bounds)=>void;onClear:()=>void;children?:React.ReactNode}){
+// Keep the generated preview for this imported world while switching to 3D
+// and back. Weak keys discard the atlas when the imported world is released.
+const atlases=new WeakMap<WorldDimension,{seed:string|undefined;atlas:GeneratedAtlas}>();
+function atlasFor(dimension:WorldDimension,seed:string|undefined){
+ const previous=atlases.get(dimension);if(previous&&previous.seed===seed)return previous.atlas;
+ previous?.atlas.clear();const atlas=new GeneratedAtlas();atlases.set(dimension,{seed,atlas});return atlas;
+}
+export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,children,generate,onGenerateChange,onMetadata}:{metadata?:WorldMetadata;generate:boolean;onGenerateChange:(enabled:boolean)=>void;onMetadata:(metadata:WorldMetadata)=>void;dimension:WorldDimension;box:Bounds;selected:boolean;onBox:(box:Bounds)=>void;onClear:()=>void;children?:React.ReactNode}){
  const cv=useRef<HTMLCanvasElement>(null),stage=useRef<HTMLDivElement>(null),terrain=useRef<HTMLCanvasElement>(null);
  const [size,setSize]=useState<Size>({w:800,h:520}),[view,setView]=useState(()=>openingView(dimension,{w:800,h:520}));
  const [anchor,setAnchor]=useState<MapPoint|null>(null),[hover,setHover]=useState<MapPoint|null>(null),[cursor,setCursor]=useState<MapPoint|null>(null),[mode,setMode]=useState<'select'|'pan'|'inspect'>('select');
@@ -47,13 +54,13 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
   if(seq===inspectSequence.current){setInspection(report);setInspectBusy(false);}
  }
  function downloadInspection(){if(!inspection)return;const url=URL.createObjectURL(new Blob([JSON.stringify(inspection,null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="studio-chunk-"+inspection.chunkX+"-"+inspection.chunkZ+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
- const [generate,setGenerate]=useState(false),[generationAvailable,setGenerationAvailable]=useState<boolean|null>(null),[generationStatus,setGenerationStatus]=useState(""),[generationRetry,setGenerationRetry]=useState(0),[metadataOverride,setMetadataOverride]=useState<WorldMetadata>(),[metadataError,setMetadataError]=useState("");
- const generated=useRef(new GeneratedAtlas()),[generatedVersion,setGeneratedVersion]=useState(0);
- const generationMetadata=metadataOverride??metadata,availability=terrainAvailability(generationMetadata,dimension.id),levelPicker=useRef<HTMLInputElement>(null);
+ const [generationAvailable,setGenerationAvailable]=useState<boolean|null>(null),[generationStatus,setGenerationStatus]=useState(""),[generationRetry,setGenerationRetry]=useState(0),[metadataError,setMetadataError]=useState("");
+ const generated=useMemo(()=>atlasFor(dimension,metadata?.seed),[dimension,metadata?.seed]),[generatedVersion,setGeneratedVersion]=useState(0);
+ const generationMetadata=metadata,availability=terrainAvailability(generationMetadata,dimension.id),levelPicker=useRef<HTMLInputElement>(null);
  const viewport=useRef({view,size,changed:Date.now()});
  useEffect(()=>{viewport.current={view,size,changed:Date.now()};},[view,size]);
  useEffect(()=>{let active=true;setGenerationAvailable(null);fetch("/api/terrain",{cache:"no-store"}).then(r=>r.ok?r.json():null).then(r=>{if(active)setGenerationAvailable(r?.enabled===true);}).catch(()=>{if(active)setGenerationAvailable(false);});return()=>{active=false;};},[generationRetry]);
- useEffect(()=>{setGenerate(false);setGenerationStatus("");setMetadataOverride(undefined);setMetadataError("");generated.current.clear();setGeneratedVersion(v=>v+1);},[dimension,metadata]);
+ useEffect(()=>{setGenerationStatus("");setMetadataError("");setGeneratedVersion(v=>v+1);},[dimension,metadata]);
  useEffect(()=>{if(!generate||!availability.available||generationAvailable!==true||!generationMetadata?.seed)return;
   const controller=new AbortController(),seed=generationMetadata.seed;
   let wake:ReturnType<typeof setTimeout>|undefined;
@@ -62,10 +69,10 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
   const run=async()=>{
    while(!controller.signal.aborted){
     if(Date.now()-viewport.current.changed<600||!stage.current?.clientWidth||!stage.current.clientHeight){await pause(400);continue;}
-    const vp=viewport.current,plan=planTerrainBatches({...vp.view,width:vp.size.w,height:vp.size.h},(x,z)=>columns.has(x+"/"+z),(x,z,n)=>generated.current.has(x,z,n));
+    const vp=viewport.current,plan=planProgressiveTerrain({...vp.view,width:vp.size.w,height:vp.size.h},(x,z)=>columns.has(x+"/"+z),(x,z,n)=>generated.has(x,z,n));
     if(plan.tooWide){setGenerationStatus("Zoom in to generate terrain in smaller visible areas.");await pause(700);continue;}
     const next=plan.batches[0];if(!next){setGenerationStatus("Visible missing terrain filled from seed.");await pause(700);continue;}
-    setGenerationStatus("Generating missing terrain · "+plan.remaining.toLocaleString()+" visible chunks remaining");
+    setGenerationStatus((plan.refining?"Refining terrain detail · ":"Generating missing terrain · ")+plan.remaining.toLocaleString()+" visible chunks remaining");
     try{
      const response=await fetch("/api/terrain",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({seed,version:ENGINE_VERSION,...next}),signal:controller.signal});
      const data=await response.json();
@@ -73,14 +80,14 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
      if(response.status===429){setGenerationStatus("Generator cooling down · resumes automatically");await pause(Math.max(5000,Math.min(60000,(Number(response.headers.get("Retry-After"))||15)*1000)));continue;}
      if(!response.ok)throw Error(data.error||"Generator unavailable.");
      if(data.source!=="bedrock-seed"||data.version!==ENGINE_VERSION||!Array.isArray(data.tiles)||data.tiles.length!==next.w*next.d)throw Error("Incomplete generated terrain.");
-     for(const t of data.tiles as TerrainTile[])if(!columns.has(t.x+"/"+t.z))generated.current.add(t);
+     for(const t of data.tiles as TerrainTile[])if(!columns.has(t.x+"/"+t.z))generated.add(t);
      failures=0;setGeneratedVersion(v=>v+1);
     }catch(e){if(controller.signal.aborted)return;failures++;setGenerationStatus((e instanceof Error?e.message:"Terrain generation failed.")+(failures<2?" Retrying shortly.":" Use Retry to resume."));if(failures>=2)return;await pause(15000);}
    }
   };
   void run();return()=>{controller.abort();clearTimeout(wake);};
- },[generate,availability.available,generationAvailable,generationMetadata,columns,generationRetry]);
- async function readLocalLevel(file:File){try{if(file.size>MAX_METADATA_SIZE)throw Error("level.dat is too large.");const result=parseLevelDat(new Uint8Array(await file.arrayBuffer()));if(!result.seed)throw Error("No readable seed in level.dat.");setGenerate(false);generated.current.clear();setGeneratedVersion(v=>v+1);setMetadataOverride(result);setMetadataError("");}catch(e){setMetadataError(e instanceof Error?e.message:"Could not read level.dat");}}
+ },[generate,availability.available,generationAvailable,generationMetadata,columns,generationRetry,generated]);
+ async function readLocalLevel(file:File){try{if(file.size>MAX_METADATA_SIZE)throw Error("level.dat is too large.");const result=parseLevelDat(new Uint8Array(await file.arrayBuffer()));if(!result.seed)throw Error("No readable seed in level.dat.");onMetadata(result);onGenerateChange(true);setMetadataError("");}catch(e){setMetadataError(e instanceof Error?e.message:"Could not read level.dat");}}
 
  useEffect(()=>{for(const p of tiles.current.values())p.canvas.width=p.canvas.height=1;tiles.current.clear();surfaces.current.clear();for(const p of overview.current.values())p.canvas.width=p.canvas.height=1;overview.current.clear();setAnchor(null);setHover(null);firstResize.current=true;scheduleView(()=>openingView(dimension,size));return()=>{if(pendingView.current!==null){clearTimeout(pendingView.current);pendingView.current=null;}};},[dimension]);
  useEffect(()=>{const el=stage.current;if(!el)return;const ro=new ResizeObserver(([entry])=>{if(entry.contentRect.width<1||entry.contentRect.height<1){queueRef.current={items:[],at:0,detail:false};return;}const next={w:Math.round(entry.contentRect.width),h:Math.round(entry.contentRect.height)};setSize(next);if(firstResize.current){firstResize.current=false;scheduleView(()=>openingView(dimension,next));}});ro.observe(el);return()=>ro.disconnect();},[dimension,scheduleView]);
@@ -162,7 +169,7 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
  useEffect(()=>{const el=terrain.current,ctx=el?.getContext('2d',{alpha:false,willReadFrequently:true});if(!el||!ctx)return;const dpr=Math.min(1.5,window.devicePixelRatio||1),w=Math.round(size.w*dpr),h=Math.round(size.h*dpr);if(el.width!==w||el.height!==h){el.width=w;el.height=h;}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#172a23';ctx.fillRect(0,0,size.w,size.h);ctx.imageSmoothingEnabled=false;
   const grid=16*view.scale;if(grid>=16){ctx.strokeStyle='#2a3c32';ctx.lineWidth=1;ctx.beginPath();const x0=((size.w/2-view.x*view.scale)%grid+grid)%grid,y0=((size.h/2-view.z*view.scale)%grid+grid)%grid;for(let x=x0;x<size.w;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,size.h)}for(let y=y0;y<size.h;y+=grid){ctx.moveTo(0,y);ctx.lineTo(size.w,y)}ctx.stroke();}
   const d=16*view.scale;
-  if(generate)generated.current.draw(ctx,view,size);
+  if(generate)generated.draw(ctx,view,size);
 
   // Coarse atlases contain actual sampled block colors, and each page is
   // populated incrementally. Keep a bounded set of pages, never one canvas per chunk.
@@ -215,12 +222,13 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
  const hoverKey=cursor?Math.floor(cursor.x/16)+'/'+Math.floor(cursor.z/16):null;const hoverCol=hoverKey?columns.get(hoverKey):undefined,hoverEvidence=hoverKey?evidence.get(hoverKey):undefined;
  const h=cursor?heightAt(cursor.x,cursor.z):null,blockName=cursor?nameAt(cursor.x,cursor.z):undefined;
  return <div className="immersive-map" ref={stage}><canvas ref={terrain} className="map-terrain-layer" aria-hidden="true"/><canvas ref={cv} className="map-interaction-layer" tabIndex={0} aria-label="Top-down Minecraft world map. Drag or tap two corners to select a build; two-finger scroll or arrow keys pan, pinch or plus and minus zoom." data-map-mode={mode} onPointerDown={down} onPointerMove={move} onPointerUp={e=>up(e)} onPointerCancel={e=>up(e,true)} onLostPointerCapture={e=>{if(pointers.current.has(e.pointerId))up(e,true);}} onPointerLeave={()=>updateCursor(null)} onKeyDown={key}/>
- <div className="map-hud" data-inspecting={mode==='inspect'}><div className="hud-kicker">Overhead view <span>+X → · +Z ↓</span></div><div className="hud-coordinates">{cursor?`X ${cursor.x} · Y ${h??'—'} · Z ${cursor.z}`:'Move over the map'}</div>{blockName&&<div className="hud-help">{blockName.replace(/^minecraft:/,'').replaceAll('_',' ')}</div>}<div className="hud-help">{mode==='inspect'?'Click a chunk to inspect its original saved records. Drag to pan.':mode==='pan'?'Drag or two-finger scroll to pan.':anchor?'Choose the opposite corner.':selected?'Drag a corner to resize, or select another area.':'Drag a rectangle or tap two opposite corners.'}</div><div className="hud-help">Pinch / Ctrl + wheel to zoom · {view.scale.toFixed(2)} px/block</div><div className="hud-help">{loading?(detailed?'Loading visible terrain · ':'Coloring saved map · ')+loading.toLocaleString()+' chunks left':!detailed?'Sampled terrain colors · zoom in for block detail':'Dark: no saved block data · brown: unreadable'}</div>{cursor&&<div className="hud-help">{hoverCol?hoverCol.surfaceState==="unreadable"?"Unreadable saved chunk":hoverCol.records.length+" saved subchunks":hoverEvidence?.tags.includes(48)?"Legacy terrain record":hoverEvidence?"No active block records":"No stored terrain records"}</div>}
+ <div className="map-hud" data-inspecting={mode==='inspect'}><div className="hud-kicker">Overhead view <span>+X → · +Z ↓</span></div><div className="hud-coordinates">{cursor?`X ${cursor.x} · Y ${h??'—'} · Z ${cursor.z}`:'Move over the map'}</div>{blockName&&<div className="hud-help">{blockName.replace(/^minecraft:/,'').replaceAll('_',' ')}</div>}<div className="hud-help">{mode==='inspect'?'Click a chunk to inspect its original saved records. Drag to pan.':mode==='pan'?'Drag or two-finger scroll to pan.':anchor?'Choose the opposite corner.':selected?'Drag a corner to resize, or select another area.':'Drag a rectangle or tap two opposite corners.'}</div><div className="hud-help">Pinch / Ctrl + wheel to zoom · {view.scale.toFixed(2)} px/block</div><div className="hud-help">{loading?(detailed?'Loading visible terrain · ':'Coloring saved map · ')+loading.toLocaleString()+' chunks left':!detailed?'Sampled terrain colors · zoom in for block detail':'Dark: no saved block data · brown: unreadable'}</div>{cursor&&<div className="hud-help">{hoverCol?hoverCol.surfaceState==="unreadable"?"Unreadable saved chunk":hoverCol.records.length+" saved subchunks":hoverEvidence?.tags.includes(48)?"Legacy terrain record":hoverEvidence?"No active block records":generate&&generated.has(Math.floor(cursor.x/16),Math.floor(cursor.z/16),4)?"Generated seed preview · no saved blocks":"No stored terrain records"}</div>}
  {mode==='inspect'&&<div className="map-generation-help" aria-live="polite">{inspectBusy?<p>Reading original chunk records…</p>:inspection?<><b>Chunk {inspection.chunkX}, {inspection.chunkZ} · {inspection.status.replaceAll("-"," ")}</b><p>{inspectionMessages[inspection.status]}</p><p>{inspection.subchunks.length} active subchunks · {inspection.subchunks.filter(s=>s.state==="unreadable").length} unreadable<br/>Metadata: {inspection.metadata.join(", ")||"None"}{inspection.chunkVersion!==undefined?" · version "+inspection.chunkVersion:""}</p>{inspection.subchunks.find(s=>s.error)?.error&&<p>{inspection.subchunks.find(s=>s.error)?.error}</p>}<button type="button" onClick={downloadInspection}>Download chunk report</button><button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(JSON.stringify(inspection,null,2));setCopied(true);}catch{downloadInspection();}}}>{copied?"Copied":"Copy report"}</button></>:<p>Click a dark square to check whether its blocks exist in the imported save. The report contains only chunk coordinates and decoding status.</p>}</div>}
  <div className="map-generation-help" hidden={mode==='inspect'}>
  <input ref={levelPicker} type="file" accept=".dat" hidden onChange={e=>{const f=e.currentTarget.files?.[0];e.currentTarget.value="";if(f)void readLocalLevel(f);}}/>
- {availability.available?<><button type="button" aria-pressed={generate} disabled={generationAvailable!==true} onClick={()=>{setGenerate(v=>!v);setGenerationStatus("Preparing visible terrain…");}}>{generate?"Pause / hide generated terrain":availability.approximate?"Preview missing terrain":"Generate missing terrain"}</button>
+ {availability.available?<><button type="button" aria-pressed={generate} disabled={generationAvailable!==true} onClick={()=>{onGenerateChange(!generate);setGenerationStatus("Preparing visible terrain…");}}>{generate?"Pause / hide generated terrain":availability.approximate?"Preview missing terrain":"Generate missing terrain"}</button>
  {generationAvailable===null?<div className="hud-help">Checking terrain service…</div>:generationAvailable===false?<><div className="hud-help">Terrain engine is unavailable.</div><button type="button" onClick={()=>setGenerationRetry(v=>v+1)}>Retry service</button></>:generate?<><div className="hud-help" role="status">{generationStatus}</div>{generationStatus.includes("Use Retry")&&<button type="button" onClick={()=>setGenerationRetry(v=>v+1)}>Retry generation</button>}</>:<div className="hud-help">{availability.reason} Only your seed and visible coordinates are sent; the world file stays on your device.</div>}
+ {generate&&<div className="hud-help">Seed preview only. Player-built blocks must come from the save; generated terrain is not exported.</div>}
  {generate&&availability.approximate&&<div className="hud-help">Vanilla seed preview; custom or older terrain may differ.</div>}</>:<><div className="hud-help">{availability.reason}</div>{dimension.id===0&&!generationMetadata?.seed&&<button type="button" onClick={()=>levelPicker.current?.click()}>Read world level.dat</button>}</>}
  {metadataError&&<div role="alert" className="hud-help">{metadataError}</div>}
  </div><details className="map-generation-help" hidden={mode==='inspect'}><summary>World information</summary>{generationMetadata?<><p>Seed: {generationMetadata.seed??"Unavailable"}<br/>Bedrock version: {generationMetadata.version?.join(".")??generationMetadata.baseGameVersion??"Unknown"}<br/>Generator: {generationMetadata.generator??"Unknown"}</p><p>{availability.reason}</p><p>Dark areas have no saved blocks. Seed preview fills only missing chunks; saved blocks take priority. Generated terrain isn't included in structure exports.</p></>:<p>No readable level.dat in this import. Read the original world's level.dat or import its complete folder or .mcworld.</p>}</details></div>

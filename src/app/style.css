@@ -68,3 +68,7 @@
 @media(max-width:520px){.map-dock-controls button{padding-inline:6px}.map-dock-controls button[title="Inspect original saved chunk"] span{display:none}}
 
 @media(max-width:520px){.map-hud[data-inspecting=true]{max-width:min(235px,calc(100% - 20px));max-height:calc(100% - 160px)}.map-hud[data-inspecting=true] .map-generation-help{max-width:210px}}
+.import-terrain-option{display:flex;gap:10px;align-items:flex-start;padding:12px;margin:12px 0;border:1px solid #bdcba9;border-radius:8px;background:#edf2e0;color:#30482c;cursor:pointer}
+.import-terrain-option input{margin-top:4px;accent-color:#54823c;flex-shrink:0;width:17px;height:17px}
+.import-terrain-option b,.import-terrain-option small{display:block}
+.import-terrain-option small{font-size:11px;line-height:1.35;margin-top:4px;color:#546b4c}

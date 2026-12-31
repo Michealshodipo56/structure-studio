@@ -45,3 +45,19 @@ test("permits same-origin browser POST even with suppressed Origin but denies cr
  assert.equal(terrainRequestOriginAllowed(url,new Headers({referer:origin,"sec-fetch-site":"cross-site"})),false);
  assert.equal(terrainRequestOriginAllowed(url,new Headers({referer:origin})),false);
 });
+
+import {planProgressiveTerrain} from "./seed-terrain";
+test("a single absent chunk requests one actual tile, not an entire 8x8 batch",()=>{
+ const view={x:8,z:8,scale:1,width:100,height:100};
+ const p=planTerrainBatches(view,(x,z)=>x!==0||z!==0,()=>false);
+ assert.equal(p.remaining,1);assert.deepEqual(p.batches,[{x:0,z:0,w:1,d:1,n:4}]);
+});
+test("progressive generation fills visible missing terrain before detailed refinement",()=>{
+ const view={x:8,z:8,scale:4,width:180,height:180};
+ const saved=(x:number,z:number)=>x!==0||z!==0;
+ const coarse=planProgressiveTerrain(view,saved,()=>false);
+ assert.equal(coarse.refining,false);assert.equal(coarse.batches[0].n,4);
+ const detail=planProgressiveTerrain(view,saved,(_x,_z,n)=>n<=4);
+ assert.equal(detail.refining,true);assert.equal(detail.batches[0].n,16);
+ assert.equal(planProgressiveTerrain(view,saved,()=>true).remaining,0);
+});
