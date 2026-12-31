@@ -48,3 +48,14 @@ export function planTerrainBatches(view:ChunkViewport,hasSaved:(x:number,z:numbe
  batches.sort((a,b)=>(a.x*16+group*8-x)**2+(a.z*16+group*8-z)**2-((b.x*16+group*8-x)**2+(b.z*16+group*8-z)**2));
  return {tooWide:false,remaining,batches};
 }
+
+/** Same-origin browser requests may omit Origin. Require same-origin fetch
+ * metadata and same-host Referer in that case. Never accept a mismatched Origin. */
+export function terrainRequestOriginAllowed(requestURL:string,headers:Headers){
+ const origin=headers.get("origin"),site=headers.get("sec-fetch-site"),host=headers.get("host");
+ try{
+  const supplied=new URL(origin??(site==="same-origin"?headers.get("referer")??"":""));
+  return (supplied.origin===new URL(requestURL).origin||supplied.host===host)&&
+    (supplied.protocol==="https:"||(supplied.protocol==="http:"&&["localhost","127.0.0.1"].includes(supplied.hostname)))&&(!site||site==="same-origin");
+ }catch{return false;}
+}

@@ -35,3 +35,13 @@ test("wide visible map progressively plans all missing batches, including negati
  assert.equal(planTerrainBatches({...view,scale:.001},saved,has).tooWide,true);
  assert.ok(planTerrainBatches({...view,scale:3,width:320,height:180},saved,has).batches.every(b=>b.n===16));
 });
+import {terrainRequestOriginAllowed} from "./seed-terrain";
+test("permits same-origin browser POST even with suppressed Origin but denies cross-site",()=>{
+ const url="https://mcstructurestudio.vercel.app/api/terrain",origin="https://mcstructurestudio.vercel.app";
+ assert.equal(terrainRequestOriginAllowed(url,new Headers({origin,"sec-fetch-site":"same-origin"})),true);
+ assert.equal(terrainRequestOriginAllowed(url,new Headers({referer:origin+"/","sec-fetch-site":"same-origin"})),true);
+ assert.equal(terrainRequestOriginAllowed("http://localhost:4201/api/terrain",new Headers({host:"127.0.0.1:4201",referer:"http://127.0.0.1:4201/","sec-fetch-site":"same-origin"})),true);
+ assert.equal(terrainRequestOriginAllowed(url,new Headers({origin:"https://example.com",referer:origin,"sec-fetch-site":"same-origin"})),false);
+ assert.equal(terrainRequestOriginAllowed(url,new Headers({referer:origin,"sec-fetch-site":"cross-site"})),false);
+ assert.equal(terrainRequestOriginAllowed(url,new Headers({referer:origin})),false);
+});
