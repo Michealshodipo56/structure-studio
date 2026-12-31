@@ -6,7 +6,7 @@ import { indexOf, isAir, type BlockState, type Structure } from "./structure";
 export type Bounds = { minX:number; maxX:number; minZ:number; maxZ:number; minY:number; maxY:number };
 export type PaletteBlock = { name:string; states:BlockState; raw:NbtCompound };
 type Storage = { indices:Uint16Array; palette:PaletteBlock[] };
-export type Column = {x:number; z:number; records: TerrainSubchunk[]; heights:Int16Array; colors:Uint32Array; topMin:number; topMax:number; surfaceState?:"pending"|"ready"|"unreadable"; names?:string[]};
+export type Column = {x:number; z:number; records: TerrainSubchunk[]; heights:Int16Array; colors:Uint32Array; topMin:number; topMax:number; surfaceState?:"pending"|"ready"|"unreadable"; names?:string[];completeSurfaceVolume?:boolean};
 export type WorldDimension = { id:number; bounds:Bounds; columns:Column[]; rejected:number; blockEntities:TerrainEntity[]; evidence?:ChunkEvidence[] };
 export type World = { dimensions:WorldDimension[]; warnings:string[];metadata?:WorldMetadata };
 const NO_SURFACE = -32768;
@@ -65,11 +65,11 @@ export function loadColumnSurface(column:Column):Promise<void>{
   const current=surfaceJobs.get(column);if(current)return current;
   const job=(async()=>{
     const heights=new Int16Array(256).fill(NO_SURFACE),colors=new Uint32Array(256),names=new Array<string>(256);
-    let remaining=256,valid=0,topMin=Infinity,topMax=-Infinity;
+    let remaining=256,valid=0,topMin=Infinity,topMax=-Infinity;const levels=new Set<number>();
     for(const r of column.records){
       if(!remaining)break;
       try{
-        const layers=unpackSubchunk(await loadTerrain(r));valid++;
+        const layers=unpackSubchunk(await loadTerrain(r));valid++;levels.add(r.y);
         const palettes=layers.map(l=>l.palette.map(state=>isAir(state.name)?0:mapColor(state.name)));
         for(let p=0;p<256;p++){
           if(heights[p]!==NO_SURFACE)continue;
@@ -83,13 +83,16 @@ export function loadColumnSurface(column:Column):Promise<void>{
         }
       }catch{/* Keep unreadable records indexed; checkout reports missing data. */}
     }
-    Object.assign(column,{heights,colors,names,topMin,topMax,surfaceState:valid?"ready":"unreadable"});
+    Object.assign(column,{heights,colors,names,topMin,topMax,surfaceState:valid?"ready":"unreadable",completeSurfaceVolume:Array.from({length:24},(_,i)=>i-4).every(y=>levels.has(y))});
   })().finally(()=>surfaceJobs.delete(column));
   surfaceJobs.set(column,job);return job;
 }
 export function releaseColumnSurface(column:Column){
   if(surfaceJobs.has(column)||column.surfaceState!=="ready")return;
   Object.assign(column,{heights:new Int16Array(0),colors:new Uint32Array(0),names:undefined,topMin:Infinity,topMax:-Infinity,surfaceState:"pending"});
+}
+function emptyEnd(evidence:WorldDimension["evidence"]=[]):WorldDimension{
+ return {id:2,columns:[],bounds:{minX:-16,maxX:15,minZ:-16,maxZ:15,minY:0,maxY:255},rejected:0,blockEntities:[],evidence};
 }
 export async function readWorld(files: LocalWorldFiles, progress?: (message:string)=>void,lazy=false,signal?:AbortSignal,progressive=false): Promise<World> {
   const info=await readWorldMetadata(files);signal?.throwIfAborted();
@@ -98,7 +101,7 @@ export async function readWorld(files: LocalWorldFiles, progress?: (message:stri
     const metadata=info.metadata;
     if(error instanceof Error&&error.message==="No saved Bedrock terrain subchunks found in this world."&&metadata?.seed&&metadata.generator==="infinite"){
       const x=Math.floor((metadata.spawn?.[0]??0)/16)*16,z=Math.floor((metadata.spawn?.[2]??0)/16)*16;
-      return {dimensions:[{id:0,columns:[],bounds:{minX:x,maxX:x+15,minZ:z,maxZ:z+15,minY:-64,maxY:319},rejected:0,blockEntities:[],evidence:[]}],warnings:["No stored terrain yet. The local seed map can still explore this world."],metadata};
+      return {dimensions:[{id:0,columns:[],bounds:{minX:x,maxX:x+15,minZ:z,maxZ:z+15,minY:-64,maxY:319},rejected:0,blockEntities:[],evidence:[]},emptyEnd()],warnings:["No stored terrain yet. The local seed map can still explore this world."],metadata};
     }
     throw error;
   }
@@ -140,6 +143,7 @@ export async function readWorld(files: LocalWorldFiles, progress?: (message:stri
   signal?.throwIfAborted();
   if(lazy){clearTerrainCache(records);warnings.push("Terrain is read locally on demand. Dark areas have no stored terrain records; Bedrock may omit untouched chunks even after visiting. Missing terrain can be previewed separately from the world seed when supported. Keep the original save unchanged while working.");}
   if(!dimensions.length)throw new Error("Terrain was found, but it uses unsupported subchunk encodings or is corrupt.");
+  if(info.metadata?.seed&&info.metadata.generator==="infinite"&&!dimensions.some(d=>d.id===2))dimensions.push(emptyEnd(evidence.filter(e=>e.dimension===2)));
   if(info.warning)warnings.push(info.warning);
   return {dimensions:dimensions.sort((a,b)=>a.id-b.id),warnings,metadata:info.metadata};
 }

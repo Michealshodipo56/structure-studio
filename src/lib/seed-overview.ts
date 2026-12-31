@@ -9,7 +9,7 @@ type PaintedFrame=OverviewFrame&{canvas:HTMLCanvasElement};
 /** Versions explicitly supported by the pinned Bedrock fork. Older worlds and
  * custom generators cannot be represented faithfully by its modern baseline. */
 export function seedOverviewVersion(metadata:WorldMetadata|undefined,dimension:number):number|null{
- if(dimension!==0||!metadata?.seed||metadata.generator==="flat"||metadata.generator==="legacy")return null;
+ if((dimension!==0&&dimension!==2)||!metadata?.seed||metadata.generator==="flat"||metadata.generator==="legacy")return null;
  try{const s=BigInt(metadata.seed);if(s<-(BigInt(1)<<BigInt(63))||s>=(BigInt(1)<<BigInt(63)))return null;}catch{return null;}
  const raw=metadata.version?.join(".")||metadata.baseGameVersion||"";
  const parts=raw.match(/^\d+(?:\.\d+)*/)?.[0].split(".").map(Number)??[];
@@ -31,8 +31,8 @@ function planFrame(view:OverviewView,size:OverviewSize,cap:number):OverviewFrame
  if(w<1||h<1||w>512||h>512)return null;
  return {x,z,w,h,step};
 }
-export function planSeedOverview(view:OverviewView,size:OverviewSize):OverviewFrame[]{
- const coarse=planFrame(view,size,120),fine=planFrame(view,size,448);
+export function planSeedOverview(view:OverviewView,size:OverviewSize,dimension=0):OverviewFrame[]{
+ const coarse=planFrame(view,size,120),fine=planFrame(view,size,dimension===2?256:448);
  if(!coarse)return [];
  return fine&&fine.step<coarse.step?[coarse,fine]:[coarse];
 }
@@ -51,8 +51,8 @@ export class SeedOverview{
  private running=false;
  private stopped=false;
  private serial=0;
- constructor(private seed:string,private version:number,private update:(state:"loading"|"ready"|"error")=>void){
-  this.worker=new Worker("/seed-map/worker.js");this.worker.onmessage=({data})=>{
+ constructor(private seed:string,private version:number,private dimension:number,private update:(state:"loading"|"ready"|"error")=>void){
+  this.worker=new Worker("/seed-map/worker.js?v=2");this.worker.onmessage=({data})=>{
    this.running=false;if(this.stopped)return;
    if(data.error){this.stopped=true;this.update("error");return;}
    const f=data.frame as OverviewFrame,canvas=document.createElement("canvas");canvas.width=f.w;canvas.height=f.h;
@@ -61,14 +61,14 @@ export class SeedOverview{
    this.update("ready");this.run();
   };this.worker.onerror=()=>{this.running=false;this.stopped=true;this.update("error");};
  }
- request(view:OverviewView,size:OverviewSize){this.wanted={view,size,frames:planSeedOverview(view,size)};this.run();}
+ request(view:OverviewView,size:OverviewSize){this.wanted={view,size,frames:planSeedOverview(view,size,this.dimension)};this.run();}
  private run(){
   if(this.running||this.stopped||!this.wanted)return;
   const {view,size,frames}=this.wanted;
   const target=frames.find(f=>!this.cache.some(c=>covers(c,view,size,f.step)));
   if(!target){if(this.cache.length)this.update("ready");return;}
   this.running=true;this.update(this.cache.some(c=>covers(c,view,size,target.step*8))?"ready":"loading");
-  this.worker.postMessage({id:++this.serial,seed:this.seed,version:this.version,frame:target});
+  this.worker.postMessage({id:++this.serial,seed:this.seed,version:this.version,dimension:this.dimension,frame:target});
  }
  draw(ctx:CanvasRenderingContext2D,view:OverviewView,size:OverviewSize){
   for(const f of [...this.cache].sort((a,b)=>b.step-a.step)){

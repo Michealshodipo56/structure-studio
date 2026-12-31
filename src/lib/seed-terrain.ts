@@ -1,25 +1,25 @@
 import type {WorldMetadata} from "./world-metadata";
 export const ENGINE_VERSION="1.26.60.6";
-export type TerrainRequest={seed:string;version:string;x:number;z:number;w:number;d:number;n:4|16};
+export type TerrainRequest={seed:string;version:string;dimension?:0|2;x:number;z:number;w:number;d:number;n:4|16};
 export type SurfaceSample=[string,number];
 export type TerrainTile={x:number;z:number;n:4|16;rows:SurfaceSample[][]};
 export function supportedTerrain(metadata:WorldMetadata|undefined,dimension:number){
- if(!metadata?.seed||dimension!==0||metadata.generator!=="infinite"||metadata.experimentsEnabled||metadata.behaviorPacks==="present")return false;
+ if(!metadata?.seed||(dimension!==0&&dimension!==2)||metadata.generator!=="infinite"||metadata.experimentsEnabled||metadata.behaviorPacks==="present")return false;
  const v=metadata.version?.join(".")??metadata.baseGameVersion??"";
  return /^(?:1\.)?26\.60(?:\.|$)/.test(v);
 }
 export function validateTerrainRequest(value:unknown):TerrainRequest{
  if(!value||typeof value!=="object")throw Error("Invalid terrain request");
- const {seed,version,x,z,w,d,n}=value as TerrainRequest;
+ const {seed,version,dimension,x,z,w,d,n}=value as TerrainRequest;
  if(typeof seed!=="string"||!/^(-?)(0|[1-9][0-9]{0,18})$/.test(seed)||BigInt(seed)<-(BigInt(2)**BigInt(63))||BigInt(seed)>=BigInt(2)**BigInt(63)||seed==="0")throw Error("Unsupported seed");
- if(version!==ENGINE_VERSION||![x,z,w,d,n].every(Number.isSafeInteger)||w<1||d<1||w>8||d>8||!(n===4||n===16)||w*d*n*n>4096||Math.abs(x)>1874990||Math.abs(z)>1874990||Math.abs(x+w)>1874990||Math.abs(z+d)>1874990)throw Error("Invalid terrain bounds or engine version");
- return {seed,version,x,z,w,d,n};
+ if((dimension!==undefined&&dimension!==0&&dimension!==2)||version!==ENGINE_VERSION||![x,z,w,d,n].every(Number.isSafeInteger)||w<1||d<1||w>8||d>8||!(n===4||n===16)||w*d*n*n>4096||Math.abs(x)>1874990||Math.abs(z)>1874990||Math.abs(x+w)>1874990||Math.abs(z+d)>1874990)throw Error("Invalid terrain bounds or engine version");
+ return {seed,version,...(dimension===undefined?{}:{dimension}),x,z,w,d,n};
 }
 
 /** Exact engine match is preferred. Older/custom worlds can explicitly show
  * vanilla seed terrain as a preview, without replacing any saved block. */
 export function terrainAvailability(metadata:WorldMetadata|undefined,dimension:number):{available:boolean;approximate:boolean;reason:string}{
- if(dimension!==0)return {available:false,approximate:false,reason:"Seed generation currently supports the Overworld only."};
+ if(dimension!==0&&dimension!==2)return {available:false,approximate:false,reason:"Seed generation currently supports the Overworld and the End."};
  if(!metadata?.seed)return {available:false,approximate:false,reason:"Seed is missing. Choose level.dat from this same world."};
  if(metadata.seed==="0")return {available:false,approximate:false,reason:"Seed 0 cannot yet be reproduced reliably by this engine."};
  if(metadata.generator==="flat"||metadata.generator==="legacy")return {available:false,approximate:false,reason:"This world uses a flat or legacy generator, not infinite terrain."};

@@ -7,15 +7,28 @@
 
 #define MAX_CELLS (512*512)
 static BiomeNoise noise;
+static EndNoise end_noise;
+static SurfaceNoise end_surface;
+static float end_heights[MAX_CELLS];
+static int active_dimension;
+extern float getEndHeightNoise(const EndNoise*, int, int, int);
 static int active_version;
 static int16_t heights[MAX_CELLS];
 static uint8_t biomes[MAX_CELLS];
 
-int studio_seed(uint32_t low, uint32_t high, int version) {
+int studio_seed(uint32_t low, uint32_t high, int version, int dimension) {
     static const int versions[] = {MC_1_18, MC_1_19, MC_1_20, MC_1_21, MC_1_21_50,
         MC_1_21_60, MC_26_20, MC_26_30, MC_26_40, MC_26_50, MC_26_60};
     if (version < 0 || version >= (int)(sizeof(versions)/sizeof(*versions))) return 0;
+    if (dimension != 0 && dimension != 2) return 0;
     active_version = versions[version];
+    active_dimension = dimension;
+    if (dimension == 2) {
+        uint64_t seed = ((uint64_t)high<<32)|low;
+        setEndSeed(&end_noise, active_version, seed);
+        initSurfaceNoise(&end_surface, DIM_END, seed);
+        return 1;
+    }
     initBiomeNoise(&noise, active_version);
     setBiomeSeed(&noise, ((uint64_t)high<<32)|low, 0);
     return 1;
@@ -30,6 +43,28 @@ int studio_sample(int x4, int z4, int w, int h, int step4) {
     if (!active_version || w<1 || h<1 || w>512 || h>512 || step4<1 ||
         step4>15000000 || (int64_t)x4+(int64_t)step4*(w-1)>7500000 ||
         (int64_t)z4+(int64_t)step4*(h-1)>7500000 || x4< -7500000 || z4< -7500000) return 0;
+    if (active_dimension == 2) {
+        // Fine maps use the fork's Bedrock End surface approximation. At
+        // broader scales sample island noise instead of expanding millions of blocks.
+        if (step4 == 1 || step4 == 2) {
+            int scale = step4*4;
+            if (mapEndSurfaceHeight(end_heights,&end_noise,&end_surface,
+                x4/step4,z4/step4,w,h,scale,0)) return 0;
+            for(int i=0;i<w*h;i++){
+                heights[i]=(int16_t)end_heights[i];
+                biomes[i]=heights[i]>0?9:255;
+            }
+        } else {
+            for(int z=0;z<h;z++)for(int x=0;x<w;x++){
+                int x8=(x4+x*step4)/2,z8=(z4+z*step4)/2;
+                float height=getEndHeightNoise(&end_noise,x8,z8,6);
+                int i=z*w+x;
+                biomes[i]=height>0?9:255;
+                heights[i]=height>0?(int16_t)(48+height*.3f):0;
+            }
+        }
+        return w*h;
+    }
     uint64_t hint=0;
     for (int z=0;z<h;z++) for (int x=0;x<w;x++) {
         int64_t np[6];

@@ -141,7 +141,7 @@ export default function Home(){
     try{
       const chosen=manualBounds.current?box:await refineSelectionBounds(selectSource,box);
       const hasSaved=active.columns.some(c=>c.x*16<=chosen.maxX&&c.x*16+15>=chosen.minX&&c.z*16<=chosen.maxZ&&c.z*16+15>=chosen.minZ&&c.records.some(r=>r.y*16<=chosen.maxY&&r.y*16+15>=chosen.minY));
-      if(!hasSaved){const plan=planNativeVolume(active,chosen);if(selectSource===active||!plan.wanted.size||plan.tooWide)throw new Error(plan.tooWide?"Select a smaller unexplored region for native 3D generation (up to 64 missing chunks).":"No readable saved blocks or generatable unexplored chunks in this selection.");if(!manualBounds.current){chosen.minY=-64;chosen.maxY=319;}}
+      if(!hasSaved){const plan=planNativeVolume(active,chosen);if(selectSource===active||!plan.wanted.size||plan.tooWide)throw new Error(plan.tooWide?"Select a smaller unexplored region for native 3D generation (up to 64 missing chunks).":"No readable saved blocks or generatable unexplored chunks in this selection.");if(!manualBounds.current){chosen.minY=active.id===2?0:-64;chosen.maxY=active.id===2?255:319;}}
       setNativePreview(null);setNativeCount(0);setIncludeGenerated(false);setVolumeStatus("");setVolumeError("");
       setCoords(stringBounds(chosen));setSections([]);setSectionIndex(0);setDetailPart(false);setBoundsOpen(false);
       setPreviewBox({...chosen});setCrop([chosen.minY,chosen.maxY]);setStage("preview");setCameraKey(k=>k+1);setSlice(null);

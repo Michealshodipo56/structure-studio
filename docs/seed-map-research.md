@@ -20,3 +20,11 @@ New modern infinite worlds with no stored terrain can still open at the spawn co
 The 286 KiB compressed WASM is built from the pinned MIT fork and our small C wrapper using WASI SDK 27 (`scripts/build-seed-map.sh`). No proprietary Minecraft executable, textures or game files are shipped. The compiled module exports only the seed, sampling and output buffer functions; the worker rejects WASI filesystem operations.
 
 On the development computer, 8,192 samples took ~75ms and 131,072 ~602ms. In two 2×2 Bedrock 26.60.6 regions (seed 12345), the overview matched 64/64 taiga samples and 63/64 ocean biome samples; the differing block was a submerged lush cave. Approximate heights had mean absolute errors of 1.23 and 2.05 blocks respectively. These are small test regions, not a global fidelity guarantee; the overview is explicitly an estimate.
+
+## End support
+
+The same pinned Bedrock fork models End island noise and the Bedrock-specific surface approximation. Studio samples this locally, with dark violet representing the actual expected void, rather than painting ocean or Overworld biomes in the End. Fine views sample estimated surface heights; distant views sample island noise with a bounded resolution. Seed-only worlds expose the End even when no End chunks have been saved. The Nether remains saved-data-only.
+
+Native detail and checkout send a validated dimension ID (0 or 2) to the same isolated Bedrock engine. An entirely empty End chunk is accepted as void only after all 256 vertical columns have been checked by the native engine; unknown user-save data is never inferred as native void. End exports use dimension 2 records and Y 0–255. Native verification with seed 12345: the central island has end stone near Y65, chunk (20,20) is empty, and chunk (100,100) has outer island terrain. Actual saved blocks always take priority.
+
+When an Overworld column has readable records but no non-air surface at a horizontal position, incomplete saved vertical coverage may expose the estimated seed background instead of an artificial dark-green rectangle. A fully stored empty column retains its empty color; corrupt data retains its warning color. This visualization never fills missing saved block records for export or reconstructs player modifications.

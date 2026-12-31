@@ -17,7 +17,7 @@ const palettes={
 const sea=new Set([0,7,10,11,24,44,45,46,47,48,49,50]);
 let currentSeed='',enginePromise;
 async function init(){
- const res=await fetch('/seed-map/bedrock-biomes.wasm.gz',{cache:'force-cache'});
+ const res=await fetch('/seed-map/bedrock-biomes.wasm.gz?v=2',{cache:'force-cache'});
  if(!res.ok)throw Error('Seed overview engine could not load.');
  let bytes=new Uint8Array(await res.arrayBuffer());
  if(bytes[0]===31&&bytes[1]===139)bytes=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
@@ -28,17 +28,17 @@ async function init(){
 self.onmessage=async ({data:m})=>{
  try{
   const e=await (enginePromise??=init());
-  const seedKey=m.seed+'/'+m.version;
-  if(seedKey!==currentSeed){const seed=BigInt.asUintN(64,BigInt(m.seed));if(!e.studio_seed(Number(seed&0xffffffffn),Number(seed>>32n),m.version))throw Error('Unsupported seed-map version');currentSeed=seedKey;}
+  const seedKey=m.seed+'/'+m.version+'/'+m.dimension;
+  if(seedKey!==currentSeed){const seed=BigInt.asUintN(64,BigInt(m.seed));if(!e.studio_seed(Number(seed&0xffffffffn),Number(seed>>32n),m.version,m.dimension))throw Error('Unsupported seed-map version');currentSeed=seedKey;}
   const {w,h,step,x,z}=m.frame;
   const count=e.studio_sample(x/4,z/4,w,h,step/4);
   if(count!==w*h)throw Error('Seed overview bounds unavailable');
   const ids=new Uint8Array(e.memory.buffer,e.studio_biomes(),count),heights=new Int16Array(e.memory.buffer,e.studio_heights(),count);
   const pixels=new Uint8ClampedArray(count*4);
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-   const i=y*w+x,biome=ids[i],color=palettes[biome]??0x7c916e,water=sea.has(biome);
+   const i=y*w+x,biome=ids[i],color=m.dimension===2?(biome===255?0x211c30:0xd6cf9a):(palettes[biome]??0x7c916e),water=m.dimension!==2&&sea.has(biome);
    const west=heights[y*w+Math.max(0,x-1)],north=heights[Math.max(0,y-1)*w+x],alt=heights[i];
-   const shade=water?Math.max(.8,Math.min(1.06,1+(alt-63)*.005)):Math.max(.68,Math.min(1.25,1+(alt-(west+north)/2)*.012+(alt-64)*.0007));
+   const shade=m.dimension===2&&biome===255?1:water?Math.max(.8,Math.min(1.06,1+(alt-63)*.005)):Math.max(.68,Math.min(1.25,1+(alt-(west+north)/2)*.012+(alt-64)*.0007));
    const at=i*4;pixels[at]=(color>>16&255)*shade;pixels[at+1]=(color>>8&255)*shade;pixels[at+2]=(color&255)*shade;pixels[at+3]=255;
   }
   self.postMessage({id:m.id,frame:m.frame,pixels:pixels.buffer},[pixels.buffer]);

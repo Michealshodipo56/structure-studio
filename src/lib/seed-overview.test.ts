@@ -8,7 +8,7 @@ test("seed overview maps current versions and preserves seed 0 without a server"
  assert.equal(seedOverviewVersion(meta,0),10);assert.equal(seedOverviewVersion({...meta,seed:"0"},0),10);
  assert.equal(seedOverviewVersion({...meta,version:[1,21,50]},0),4);
  assert.equal(seedOverviewVersion({...meta,generator:"flat"},0),null);
- assert.equal(seedOverviewVersion(meta,1),null);
+ assert.equal(seedOverviewVersion(meta,1),null);assert.equal(seedOverviewVersion(meta,2),10);
 });
 test("fast overview covers the whole visible region without a saved chunk count limit",()=>{
  for(const view of [{x:500,z:500,scale:1.05},{x:-20000,z:3500,scale:.01},{x:0,z:0,scale:828/(2*SEED_WORLD_BORDER)}]){
@@ -22,7 +22,7 @@ test("fast overview covers the whole visible region without a saved chunk count 
 test("pinned WASM engine returns deterministic actual biome IDs and approximate altitude for the seed",async()=>{
  const module=await WebAssembly.compile(gunzipSync(fs.readFileSync("public/seed-map/bedrock-biomes.wasm.gz")));
  const unsupported=()=>8;
- const {exports:e}=await WebAssembly.instantiate(module,{wasi_snapshot_preview1:{fd_close:unsupported,fd_fdstat_get:unsupported,fd_seek:unsupported,fd_write:unsupported,proc_exit:()=>{throw Error("WASM exit");}}}) as unknown as {exports:{memory:WebAssembly.Memory;_initialize:()=>void;studio_seed:(low:number,high:number,v:number)=>number;studio_sample:(x:number,z:number,w:number,h:number,s:number)=>number;studio_biomes:()=>number;studio_heights:()=>number}};
+ const {exports:e}=await WebAssembly.instantiate(module,{wasi_snapshot_preview1:{fd_close:unsupported,fd_fdstat_get:unsupported,fd_seek:unsupported,fd_write:unsupported,proc_exit:()=>{throw Error("WASM exit");}}}) as unknown as {exports:{memory:WebAssembly.Memory;_initialize:()=>void;studio_seed:(low:number,high:number,v:number,dimension?:number)=>number;studio_sample:(x:number,z:number,w:number,h:number,s:number)=>number;studio_biomes:()=>number;studio_heights:()=>number}};
  e._initialize();assert.equal(e.studio_seed(12345,0,10),1);
  const sample=(x:number,z:number)=>{assert.equal(e.studio_sample(x,z,8,8,1),64);return Array.from(new Uint8Array(e.memory.buffer,e.studio_biomes(),64));};
  // These two regions were also sampled in native Bedrock 26.60.6:
@@ -31,4 +31,15 @@ test("pinned WASM engine returns deterministic actual biome IDs and approximate 
  const first=sample(-1000,2000);e.studio_seed(12345,0,10);assert.deepEqual(sample(-1000,2000),first);
  e.studio_seed(987654,0,10);assert.notDeepEqual(sample(-1000,2000),first);
  assert.equal(e.studio_sample(-7000000,-7000000,120,120,100000),14400);
+ // Native Bedrock 26.60.6 seed 12345: center is end stone at Y65,
+ // (320,320) is void, and outer island (1600,1600) is end stone at Y56.
+ assert.equal(e.studio_seed(12345,0,10,2),1);
+ for(const [x,z,land] of [[0,0,true],[80,80,false],[400,400,true]] as const){
+  assert.equal(e.studio_sample(x,z,1,1,1),1);
+  const ids=new Uint8Array(e.memory.buffer,e.studio_biomes(),1),h=new Int16Array(e.memory.buffer,e.studio_heights(),1);
+  assert.equal(ids[0]===9,land);assert.equal(h[0]>0,land);
+ }
+ assert.equal(e.studio_seed(12345,0,10,1),0);
+ assert.equal(e.studio_seed(12345,0,10,0),1);assert.ok(sample(124,128).every(v=>v===32));
+
 });
