@@ -1,4 +1,4 @@
-import {ENGINE_VERSION,validateTerrainRequest,type TerrainTile} from "@/lib/seed-terrain";
+import {ENGINE_VERSION,validateTerrainRequest,terrainRequestOriginAllowed,type TerrainTile} from "@/lib/seed-terrain";
 import {generateTerrain} from "@/lib/server/bedrock-runtime";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -10,9 +10,7 @@ function enabled(){return process.env.STUDIO_NATIVE_GENERATION==="1"||process.en
 export function GET(){return Response.json({enabled:enabled(),version:ENGINE_VERSION});}
 export async function POST(req:Request){
  if(!enabled())return Response.json({error:"Seed generation is not enabled on this deployment."},{status:503});
- const origin=req.headers.get("origin"),site=req.headers.get("sec-fetch-site"),host=req.headers.get("host");
- let sameOrigin=false;try{const supplied=new URL(origin??"");sameOrigin=(origin===new URL(req.url).origin||supplied.host===host)&&(supplied.protocol==="https:"||(supplied.protocol==="http:"&&["localhost","127.0.0.1"].includes(supplied.hostname)))&&(!site||site==="same-origin");}catch{}
- if(!sameOrigin)return Response.json({error:"Request must come from Studio."},{status:403});
+ if(!terrainRequestOriginAllowed(req.url,req.headers))return Response.json({error:"Request must come from Studio."},{status:403});
  let data;try{const reader=req.body?.getReader();if(!reader)throw Error();let raw="",bytes=0;const decoder=new TextDecoder();while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>2048){await reader.cancel();throw Error();}raw+=decoder.decode(value,{stream:true});}data=validateTerrainRequest(JSON.parse(raw+decoder.decode()));}catch{return Response.json({error:"Invalid terrain request."},{status:400});}
  const key=JSON.stringify(data),cached=cache.get(key);if(cached)return Response.json({source:"bedrock-seed",version:ENGINE_VERSION,tiles:cached});
  while(recent.length&&recent[0]<Date.now()-60000)recent.shift();
