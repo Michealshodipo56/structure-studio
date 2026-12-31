@@ -77,9 +77,9 @@
 @media(max-width:520px){.preview-recovery{max-width:calc(100% - 24px);margin-left:0;padding:12px;gap:8px;top:55%}.preview-recovery strong{font-size:15px}.preview-recovery p,.preview-recovery small{font-size:11px}}
 
 /* Keep selection summaries above the real (possibly multi-row) map dock. */
-.immersive-map .selection-hud{bottom:calc(var(--map-dock-height,82px) + 29px)}
+.editor-map-view .selection-hud{bottom:calc(var(--map-dock-height,82px) + 29px)}
 @media(max-width:520px){
- .immersive-map .selection-hud{bottom:calc(var(--map-dock-height,100px) + 20px)}
- .immersive-map .selection-hud[data-selected="false"]{display:none}
+ .editor-map-view .selection-hud{bottom:calc(var(--map-dock-height,100px) + 20px)}
+ .editor-map-view .selection-hud[data-selected="false"]{display:none}
  .map-generation-help .seed-map-explanation{display:none}
 }

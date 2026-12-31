@@ -98,7 +98,7 @@ export default function WorldMap({metadata,dimension,box,selected,onBox,onClear,
 
  useEffect(()=>{for(const p of tiles.current.values())p.canvas.width=p.canvas.height=1;tiles.current.clear();surfaces.current.clear();for(const p of overview.current.values())p.canvas.width=p.canvas.height=1;overview.current.clear();setAnchor(null);setHover(null);firstResize.current=true;scheduleView(()=>openingView(dimension,size,generate&&overviewVersion!==null));return()=>{if(pendingView.current!==null){clearTimeout(pendingView.current);pendingView.current=null;}};},[dimension]);
  useEffect(()=>{const el=stage.current;if(!el)return;const ro=new ResizeObserver(([entry])=>{if(entry.contentRect.width<1||entry.contentRect.height<1){queueRef.current={items:[],at:0,detail:false};return;}const next={w:Math.round(entry.contentRect.width),h:Math.round(entry.contentRect.height)};setSize(next);if(firstResize.current){firstResize.current=false;scheduleView(()=>openingView(dimension,next,generate&&overviewVersion!==null));}});ro.observe(el);return()=>ro.disconnect();},[dimension,scheduleView]);
- useEffect(()=>{const root=stage.current,controls=dock.current;if(!root||!controls)return;
+ useEffect(()=>{const root=stage.current?.closest<HTMLElement>(".editor-map-view"),controls=dock.current;if(!root||!controls)return;
   const update=()=>{root.style.setProperty("--map-dock-height",Math.ceil(controls.getBoundingClientRect().height)+"px");};
   const ro=new ResizeObserver(update);ro.observe(controls);update();return()=>ro.disconnect();
  },[]);
