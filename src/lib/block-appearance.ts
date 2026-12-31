@@ -5,6 +5,8 @@ export function blockColor(name:string):number {
  for(const dye of Object.keys(dyes).sort((a,b)=>b.length-a.length))if(n.startsWith(dye+'_')&&/wool|concrete|terracotta|glass|carpet|banner/.test(n))return dyes[dye];
  if(/^(end_stone|end_bricks)/.test(n))return 0xd6cf9a;if(/water/.test(n))return 0x437cb8;if(/lava/.test(n))return 0xe88330;if(/snow|ice/.test(n))return 0xd4e9ed;
  if(/spruce.*leaves|dark_oak.*leaves/.test(n))return 0x3c7139;if(/leaves|moss|vine|grass|fern/.test(n)&&!/path/.test(n))return 0x659c48;
+ if(/(?:^|_)chest$|barrel|crafting_table|bookshelf|lectern/.test(n))return 0xa66b32;
+ if(/nether_brick/.test(n))return 0x552b32;if(/purpur/.test(n))return 0xa886b5;if(/iron_block/.test(n))return 0xd9d9d7;
  if(/gold|yellow/.test(n))return 0xdcae45;if(/diamond|prismarine|emerald/.test(n))return 0x4eaf92;
  if(/sandstone|sand|birch/.test(n))return 0xcfb77e;if(/gravel/.test(n))return 0x9a9389;
  if(/cherry/.test(n))return 0xcf9e9d;if(/dark_oak|spruce/.test(n))return 0x6c4f31;

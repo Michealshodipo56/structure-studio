@@ -6,7 +6,7 @@ import type {PreviewMesh} from "./preview-mesh";
 
 function display(source:object,offset:number,partial=false):PreviewDisplay{
  const size=[4,8,4] as const;
- const grid:PreviewGrid={size,cells:size,step:1,values:new Uint32Array(0),palette:[],savedPositions:128,unreadable:0,processed:1,total:1};
+ const grid:PreviewGrid={size,cells:size,step:1,values:new Uint32Array(0),palette:[],occupied:128,savedPositions:128,unreadable:0,processed:1,total:1};
  const mesh:PreviewMesh={size,step:1,parts:[],faces:24};
  return {source,offset,grid,mesh,partial};
 }
