@@ -1,5 +1,5 @@
 import { NbtReader, tag, type NbtCompound } from "./nbt";
-import { readTerrainDb, loadTerrain, clearTerrainCache, terrainIsDeferred, type SubchunkRecord, type TerrainSubchunk, type TerrainEntity } from "./leveldb";
+import { readTerrainDb, loadTerrain, clearTerrainCache, terrainIsDeferred, type SubchunkRecord, type TerrainSubchunk, type TerrainEntity, type ChunkEvidence } from "./leveldb";
 import type { LocalWorldFiles } from "./world-files";
 import {readWorldMetadata,type WorldMetadata} from "./world-metadata";
 import { indexOf, isAir, type BlockState, type Structure } from "./structure";
@@ -7,7 +7,7 @@ export type Bounds = { minX:number; maxX:number; minZ:number; maxZ:number; minY:
 export type PaletteBlock = { name:string; states:BlockState; raw:NbtCompound };
 type Storage = { indices:Uint16Array; palette:PaletteBlock[] };
 export type Column = {x:number; z:number; records: TerrainSubchunk[]; heights:Int16Array; colors:Uint32Array; topMin:number; topMax:number; surfaceState?:"pending"|"ready"|"unreadable"; names?:string[]};
-export type WorldDimension = { id:number; bounds:Bounds; columns:Column[]; rejected:number; blockEntities:TerrainEntity[] };
+export type WorldDimension = { id:number; bounds:Bounds; columns:Column[]; rejected:number; blockEntities:TerrainEntity[]; evidence?:ChunkEvidence[] };
 export type World = { dimensions:WorldDimension[]; warnings:string[];metadata?:WorldMetadata };
 const NO_SURFACE = -32768;
 export const MAX_SELECTION = 524_288;
@@ -92,7 +92,7 @@ export function releaseColumnSurface(column:Column){
   Object.assign(column,{heights:new Int16Array(0),colors:new Uint32Array(0),names:undefined,topMin:Infinity,topMax:-Infinity,surfaceState:"pending"});
 }
 export async function readWorld(files: LocalWorldFiles, progress?: (message:string)=>void,lazy=false,signal?:AbortSignal,progressive=false): Promise<World> {
-  const {subchunks:records,blockEntities}=await readTerrainDb(files,progress,lazy,signal), groups = new Map<number,Map<string,TerrainSubchunk[]>>();
+  const {subchunks:records,blockEntities,evidence}=await readTerrainDb(files,progress,lazy,signal), groups = new Map<number,Map<string,TerrainSubchunk[]>>();
   let columnCount=0;
   for (const record of records) {
     let columns = groups.get(record.dimension);
@@ -103,7 +103,7 @@ export async function readWorld(files: LocalWorldFiles, progress?: (message:stri
   }
   const dimensions: WorldDimension[] = [], warnings: string[] = [];
   for (const [id,group] of groups) {
-    const dim: WorldDimension = {id,columns:[],rejected:0,blockEntities:blockEntities.filter(b=>b.dimension===id),bounds:{minX:Infinity,maxX:-Infinity,minZ:Infinity,maxZ:-Infinity,minY:Infinity,maxY:-Infinity}};
+    const dim: WorldDimension = {id,columns:[],rejected:0,blockEntities:blockEntities.filter(b=>b.dimension===id),evidence:evidence.filter(e=>e.dimension===id),bounds:{minX:Infinity,maxX:-Infinity,minZ:Infinity,maxZ:-Infinity,minY:Infinity,maxY:-Infinity}};
     let visited=0;
     for (const items of group.values()) {
       signal?.throwIfAborted();
