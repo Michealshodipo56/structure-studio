@@ -141,8 +141,31 @@ export type TerrainEntity=Omit<BlockEntityRecord,"data">&{data:TerrainData};
 class TerrainCache {
   private blocks=new Map<BlockLocation,Uint8Array>();
   private bytes=0;
-  private archiveFile:WorldFile|null=null;
-  private archiveBytes:Uint8Array|null=null;
+  // Small compressed ZIP entries are often read alternately by nearby
+  // columns/vertical slabs. Retaining only the last table repeatedly inflates
+  // the same archive bytes. Keep an 8 MiB LRU, or one larger table, so mobile
+  // memory never grows with the size of the world.
+  private archives=new Map<WorldFile,Uint8Array>();
+  private archiveBytes=0;
+  private archiveReads=new Map<WorldFile,Promise<Uint8Array>>();
+  private archive(file:WorldFile):Promise<Uint8Array>{
+    const cached=this.archives.get(file);
+    if(cached){this.archives.delete(file);this.archives.set(file,cached);return Promise.resolve(cached);}
+    const pending=this.archiveReads.get(file);if(pending)return pending;
+    const loading=file.read().then(bytes=>{
+      // Do not restore a stale cache after the world has been closed.
+      if(this.archiveReads.get(file)===loading){
+        const budget=Math.max(8*MiB,bytes.length);
+        while(this.archiveBytes+bytes.length>budget&&this.archives.size){
+          const oldest=this.archives.keys().next().value!;
+          this.archiveBytes-=this.archives.get(oldest)!.length;this.archives.delete(oldest);
+        }
+        this.archives.set(file,bytes);this.archiveBytes+=bytes.length;
+      }
+      return bytes;
+    }).finally(()=>{if(this.archiveReads.get(file)===loading)this.archiveReads.delete(file);});
+    this.archiveReads.set(file,loading);return loading;
+  }
   async read(value:DeferredValue):Promise<Uint8Array>{
     let data=this.blocks.get(value.block);
     if(data){this.blocks.delete(value.block);this.blocks.set(value.block,data);}
@@ -151,8 +174,7 @@ class TerrainCache {
       let encoded:Uint8Array;
       if(value.file.readRange)encoded=await value.file.readRange(offset,size+5);
       else{
-        const archive=this.archiveFile===value.file&&this.archiveBytes?this.archiveBytes:await value.file.read();
-        this.archiveFile=value.file;this.archiveBytes=archive;encoded=archive.subarray(offset,offset+size+5);
+        const archive=await this.archive(value.file);encoded=archive.subarray(offset,offset+size+5);
       }
       // Copy the decoded buffer so uncompressed blocks don't retain an entire table.
       if(encoded.length!==size+5||dataView(encoded).getUint32(size+1,true)!==value.block.crc)throw new Error("The world file changed after indexing. Reopen the world.");
@@ -166,7 +188,7 @@ class TerrainCache {
     if(value.offset<0||value.offset+value.length>data.length)throw new Error("Invalid indexed terrain record");
     return data.subarray(value.offset,value.offset+value.length);
   }
-  clear(){this.blocks.clear();this.bytes=0;this.archiveFile=null;this.archiveBytes=null;}
+  clear(){this.blocks.clear();this.bytes=0;this.archives.clear();this.archiveBytes=0;this.archiveReads.clear();}
 }
 export async function loadTerrain<T extends TerrainSubchunk|TerrainEntity>(record:T):Promise<Omit<T,"data">&{data:Uint8Array}>{
   const data=record.data instanceof Uint8Array?record.data:await record.data.cache.read(record.data);

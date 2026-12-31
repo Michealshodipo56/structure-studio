@@ -67,14 +67,14 @@ function fixture():Map<string,Buffer>{
 function asWorld(src:Map<string,Buffer>):LocalWorldFiles{
   return new Map([...src].map(([n,b])=>[n,{size:b.length,read:async()=>b}]));
 }
-function zip(entries:Map<string,Buffer>):File{
+function zip(entries:Map<string,Buffer>,method:0|8=8):File{
   const locals:Buffer[]=[], central:Buffer[]=[];
   let offset=0;
   for(const [name,data] of entries){
-    const path=Buffer.from("Example Bedrock/db/"+name), packed=deflateRawSync(data), crc=checksum(data,0xedb88320);
-    const local=Buffer.alloc(30);local.writeUInt32LE(0x04034b50);local.writeUInt16LE(8,8);
+    const path=Buffer.from("Example Bedrock/db/"+name), packed=method===8?deflateRawSync(data):data, crc=checksum(data,0xedb88320);
+    const local=Buffer.alloc(30);local.writeUInt32LE(0x04034b50);local.writeUInt16LE(method,8);
     local.writeUInt32LE(crc,14);local.writeUInt32LE(packed.length,18);local.writeUInt32LE(data.length,22);local.writeUInt16LE(path.length,26);
-    const dir=Buffer.alloc(46);dir.writeUInt32LE(0x02014b50);dir.writeUInt16LE(8,10);
+    const dir=Buffer.alloc(46);dir.writeUInt32LE(0x02014b50);dir.writeUInt16LE(method,10);
     dir.writeUInt32LE(crc,16);dir.writeUInt32LE(packed.length,20);dir.writeUInt32LE(data.length,24);dir.writeUInt16LE(path.length,28);dir.writeUInt32LE(offset,42);
     locals.push(local,path,packed);central.push(dir,path);offset+=local.length+path.length+packed.length;
   }
@@ -82,6 +82,53 @@ function zip(entries:Map<string,Buffer>):File{
   end.writeUInt16LE(entries.size,8);end.writeUInt16LE(entries.size,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(offset,16);
   return new File([Uint8Array.from(cat(...locals,directory,end))],"example.mcworld");
 }
+
+function alternatingArchiveTables(){
+  const source=new Map<string,Buffer>(),adds:Buffer[]=[];
+  for(let i=0;i<2;i++){
+    const tableId=3+i,tableName=String(tableId).padStart(6,"0")+".ldb";
+    const groups=Array.from({length:3},(_,x)=>({
+      compression:4,
+      entries:[[cat(key(x,i,0),le64(257)),subchunk(i?"minecraft:gold_block":"minecraft:stone",0)]] as [Uint8Array,Uint8Array][]
+    }));
+    const data=multiTable(groups);source.set(tableName,data);
+    adds.push(cat(bytes(7,0),vari(tableId),vari(data.length),field(bytes(1)),field(bytes(2))));
+  }
+  source.set("CURRENT",Buffer.from("MANIFEST-000002\n"));
+  source.set("MANIFEST-000002",logRecord(cat(bytes(1),string("leveldb.BytewiseComparator"),bytes(2,99),...adds)));
+  return source;
+}
+test("alternating archive table reads reuse a bounded cache rather than repeatedly inflating the same ZIP entries",async()=>{
+  const files=await archiveFiles(zip(alternatingArchiveTables())),counts=new Map<string,number>();
+  for(const [name,file] of files){if(!name.endsWith(".ldb"))continue;const original=file.read;file.read=async()=>{counts.set(name,(counts.get(name)??0)+1);return original()};}
+  const result=await readTerrainDb(files,undefined,true);
+  for(let x=0;x<3;x++)for(let z=0;z<2;z++){
+    const actual=await loadTerrain(result.subchunks.find(r=>r.x===x&&r.z===z)!);
+    assert.equal(unpackSubchunk(actual)[0].palette[0].name,z?"minecraft:gold_block":"minecraft:stone");
+  }
+  assert.deepEqual([...counts.values()],[2,2]);
+});
+test("stored ZIP tables use validated bounded range reads after full integrity-checked indexing",async()=>{
+  const source=alternatingArchiveTables(),files=await archiveFiles(zip(source,0)),counts=new Map<string,number>();
+  let ranges=0;
+  for(const [name,file] of files){if(!name.endsWith(".ldb"))continue;
+    const original=file.read;file.read=async()=>{counts.set(name,(counts.get(name)??0)+1);return original()};
+    assert(file.readRange);
+    const first=await file.readRange(0,12);
+    assert.deepEqual(first,Uint8Array.from(source.get(name)!.subarray(0,12)));
+    await assert.rejects(()=>file.readRange!(-1,1),/range/);
+    await assert.rejects(()=>file.readRange!(file.size,1),/range/);
+    const range=file.readRange;file.readRange=async(offset,length)=>{ranges++;return range(offset,length)};
+  }
+  const result=await readTerrainDb(files,undefined,true);
+  for(let x=0;x<3;x++)for(let z=0;z<2;z++){
+    const actual=await loadTerrain(result.subchunks.find(r=>r.x===x&&r.z===z)!);
+    assert.equal(unpackSubchunk(actual)[0].palette[0].name,z?"minecraft:gold_block":"minecraft:stone");
+  }
+  assert.deepEqual([...counts.values()],[1,1]);
+  assert.equal(ranges,6);
+});
+
 test("LevelDB honors active table manifest, latest WAL write and tombstone",async()=>{
   const entries=await extractSubchunks(asWorld(fixture()));
   assert.equal(entries.length,1);

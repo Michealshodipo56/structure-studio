@@ -66,16 +66,33 @@ export async function archiveFiles(file: Blob): Promise<LocalWorldFiles> {
     if(!entry&&!meta)continue;
     if(meta&&size>MAX_METADATA)continue;
     if ((flags & 1) || (method !== 0 && method !== 8) || header + 30 > cdAt) {if(meta&&!entry)continue;throw new Error("Unsupported or encrypted database ZIP entry");}
+    // The ZIP local header is immutable within this File. Resolve its payload
+    // location once and use it for both initial indexing and deferred reads.
+    let payloadStart:Promise<number>|undefined;
+    function offsetOfEntry(){
+      return payloadStart??=(async()=>{
+        const h = new DataView(await file.slice(header,header + 30).arrayBuffer());
+        if (h.getUint32(0,true) !== 0x04034b50 || h.getUint16(8,true) !== method) throw new Error("Corrupt ZIP entry header");
+        const start = header + 30 + h.getUint16(26,true) + h.getUint16(28,true);
+        if (start + encoded > cdAt || (method === 0 && encoded !== size)) throw new Error("Truncated or inconsistent ZIP database file");
+        return start;
+      })();
+    }
     const source:WorldFile={size,read:async () => {
-      const h = new DataView(await file.slice(header,header + 30).arrayBuffer());
-      if (h.getUint32(0,true) !== 0x04034b50 || h.getUint16(8,true) !== method) throw new Error("Corrupt ZIP entry header");
-      const start = header + 30 + h.getUint16(26,true) + h.getUint16(28,true);
-      if (start + encoded > cdAt) throw new Error("Truncated ZIP database file");
+      const start=await offsetOfEntry();
       const bytes = new Uint8Array(await file.slice(start,start + encoded).arrayBuffer());
       const decoded = method === 0 ? bytes : await decompress(bytes,"deflate-raw",size);
       if (decoded.length !== size || checksum(decoded,0xedb88320) !== crc) throw new Error("ZIP entry failed integrity check");
       return decoded;
     }};
+    // Stored entries support direct file slices like an unarchived folder.
+    // Indexing still validates the complete ZIP checksum, and deferred
+    // LevelDB reads independently validate their block CRC.
+    if(method===0&&entry)source.readRange=async(offset,length)=>{
+      if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||offset<0||length<0||offset>size||length>size-offset)throw new Error("Invalid ZIP entry read range");
+      const start=await offsetOfEntry()+offset;
+      return new Uint8Array(await file.slice(start,start+length).arrayBuffer());
+    };
     if(entry){roots.add(entry.root);add(files,entry.name,source);}
     else if(meta){const key=meta.root+"/"+meta.name;if(metadata.has(key))throw new Error("Duplicate world metadata file");metadata.set(key,{...meta,source});}
   }
