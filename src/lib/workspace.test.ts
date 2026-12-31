@@ -1,10 +1,10 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { deflateRawSync, deflateSync } from "node:zlib";
-import { checksum, maskedCrc } from "./binary";
+import { checksum, maskedCrc, decompress } from "./binary";
 import { parseMcstructure, writeMcstructure } from "./bedrock";
 import { convertTemplate, openTemplate } from "./converter";
-import { extractSubchunks, terrainIsDeferred } from "./leveldb";
+import { extractSubchunks, readTerrainDb, loadTerrain, terrainIsDeferred } from "./leveldb";
 import { NbtReader, NbtWriter, tag } from "./nbt";
 import { archiveFiles, folderFiles, pathFiles, type LocalWorldFiles } from "./world-files";
 import { readWorld, selectStructure, selectWorldStructure, unpackSubchunk } from "./world";
@@ -38,6 +38,18 @@ function table(contents:[Uint8Array,Uint8Array][],compression:number) {
   cat(vari(0),vari(0),vari(indexOffset),vari(index.length-5)).copy(footer);
   bytes(0x57,0xfb,0x80,0x8b,0x24,0x75,0x47,0xdb).copy(footer,40);
   return cat(data,index,footer);
+}
+function multiTable(groups:{entries:[Uint8Array,Uint8Array][];compression:number}[]){
+  const blocks:Buffer[]=[],index:[Uint8Array,Uint8Array][]=[];
+  let offset=0;
+  for(const [i,g] of groups.entries()){
+    const data=compressedBlock(block(g.entries),g.compression);
+    blocks.push(data);index.push([le32(i),cat(vari(offset),vari(data.length-5))]);offset+=data.length;
+  }
+  const indexBlock=compressedBlock(block(index),0),footer=Buffer.alloc(48);
+  cat(vari(0),vari(0),vari(offset),vari(indexBlock.length-5)).copy(footer);
+  bytes(0x57,0xfb,0x80,0x8b,0x24,0x75,0x47,0xdb).copy(footer,40);
+  return cat(...blocks,indexBlock,footer);
 }
 function subchunk(name:string,y:number){
   return cat(bytes(9,1,y,0),new NbtWriter().root({name:tag(8,name),states:tag(10,{}),version:tag(3,18168865)}));
@@ -75,6 +87,53 @@ test("LevelDB honors active table manifest, latest WAL write and tombstone",asyn
   assert.equal(entries.length,1);
   assert.deepEqual([entries[0].x,entries[0].y,entries[0].z],[-2,-1,3]);
   assert.equal(unpackSubchunk(entries[0])[0].palette[0].name,"minecraft:stone");
+});
+test("batched compressed table indexing preserves the newest values and tombstones across batches",async()=>{
+  const k=key(4,6,0),removed=key(7,6,0);
+  const groups=Array.from({length:9},(_,i)=>({compression:[0,2,4][i%3],entries:[
+    [cat(k,le64((i+1)*256+1)),subchunk(i===8?"minecraft:gold_block":"minecraft:stone",0)],
+    [cat(key(i+20,0,0),le64(257)),subchunk("minecraft:stone",0)],
+  ] as [Uint8Array,Uint8Array][]}));
+  groups[0].entries.push([cat(removed,le64(257)),subchunk("minecraft:dirt",0)]);
+  groups[7].entries.push([cat(removed,le64(4096)),bytes()]);
+  const t=multiTable(groups);
+  const manifest=logRecord(cat(bytes(1),string("leveldb.BytewiseComparator"),bytes(2,5),bytes(7,0),vari(4),vari(t.length),field(bytes(1)),field(bytes(2))));
+  const db=new Map([["CURRENT",Buffer.from("MANIFEST-000002\n")],["MANIFEST-000002",manifest],["000004.ldb",t]]);
+  const result=await readTerrainDb(asWorld(db),undefined,true);
+  assert.equal(result.subchunks.length,10);
+  const actual=await loadTerrain(result.subchunks.find(r=>r.x===4)!);
+  assert.equal(unpackSubchunk(actual)[0].palette[0].name,"minecraft:gold_block");
+  assert(!result.subchunks.some(r=>r.x===7));
+  assert.equal(result.evidence.find(e=>e.x===7)?.deletedSubchunks,1);
+  const world=await readWorld(asWorld(db),undefined,true,undefined,true);
+  const columns=world.dimensions[0].columns;
+  assert.equal(columns.length,10);
+  assert(columns.every(c=>c.heights===columns[0].heights&&c.colors===columns[0].colors&&c.surfaceState==="pending"));
+  const controller=new AbortController();controller.abort();
+  await assert.rejects(()=>readTerrainDb(asWorld(db),undefined,true,controller.signal),{name:"AbortError"});
+});
+test("slicing-by-four CRC agrees with standard CRC32 and CRC32C for offsets and prefixes",()=>{
+  const reference=(data:Uint8Array,poly:number,prefix?:number)=>{
+    let c=-1;
+    for(const v of prefix===undefined?data:cat(bytes(prefix),data)){
+      c^=v;for(let j=0;j<8;j++)c=c&1?(c>>>1)^poly:c>>>1;
+    }
+    return (~c)>>>0;
+  };
+  assert.equal(checksum(Buffer.from("123456789"),0x82f63b78),0xe3069283);
+  assert.equal(checksum(Buffer.from("123456789"),0xedb88320),0xcbf43926);
+  const data=Uint8Array.from({length:289},(_,i)=>(i*37+i*i)%256);
+  for(const polynomial of [0xedb88320,0x82f63b78])for(const prefix of [undefined,1,4,255])for(let end=0;end<256;end+=7){
+    const sample=data.subarray(3,3+end);
+    assert.equal(checksum(sample,polynomial,prefix),reference(sample,polynomial,prefix));
+  }
+});
+test("native stream decompression rejects corruption and expansion beyond the byte limit",async()=>{
+  const original=Buffer.alloc(1<<18,42),raw=deflateRawSync(original),zlib=deflateSync(original);
+  assert.deepEqual(await decompress(raw,"deflate-raw",original.length),Uint8Array.from(original));
+  await assert.rejects(()=>decompress(raw,"deflate-raw",original.length-1),/safety limit/);
+  const corrupt=Buffer.from(zlib);corrupt[corrupt.length-1]^=1;
+  await assert.rejects(()=>decompress(corrupt,"deflate",original.length));
 });
 test("archive → world map → inclusive 3D extraction → Bedrock reopen",async()=>{
   const files=await archiveFiles(zip(fixture())), world=await readWorld(files);
