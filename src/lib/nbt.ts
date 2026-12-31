@@ -7,8 +7,7 @@ const utf8 = new TextDecoder();
 const enc = new TextEncoder();
 export class NbtReader {
   private view: DataView;
-  private budget = 2_000_000;
-  constructor(readonly bytes: Uint8Array, readonly little = true, public at = 0) { this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); }
+  constructor(readonly bytes: Uint8Array, readonly little = true, public at = 0, private budget = 2_000_000) { this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); }
   take(size: number) {
     if (size < 0 || !Number.isSafeInteger(size) || this.at + size > this.bytes.length) throw new Error("Truncated NBT data");
     const at = this.at; this.at += size; return at;

@@ -32,7 +32,11 @@ function checkBlock(name:string,states:number,map:Map<string,string>) {
   return map.get(name) ?? name;
 }
 function parseJava(raw:Uint8Array):Structure {
-  const r=new NbtReader(raw,false), root=r.root().value;
+  // Each valid Java block contains its compound, position list, three coordinates
+  // and palette index (six tags). A full allowed 524,288-position file therefore
+  // needs over three million tags. Keep the tighter default for Bedrock and all
+  // other NBT readers; retain the separate bounded input-size and volume checks.
+  const r=new NbtReader(raw,false,0,4_000_000), root=r.root().value;
   if(r.at!==raw.length || root.DataVersion?.type!==3 || root.palettes || root.entities && list(root.entities,10,"Java entities").length)
     throw new Error("Only single-palette Java structures without entities are supported.");
   const size=list(root.size,3,"Java size").map(Number) as [number,number,number];
