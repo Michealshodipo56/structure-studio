@@ -28,3 +28,14 @@ test("real native subchunk response preserves palette and coordinates in preview
  const native=await selectWorldStructure(dim,region);assert.equal(native.blocks.length,4096);assert.equal(native.blocks[0].name,"minecraft:stone");assert.deepEqual(native.origin,[48,0,0]);
  await assert.rejects(()=>selectWorldStructure(extended,region),/does not overlap saved terrain/);
 });
+
+test("End native records cannot cross dimensions; confirmed void keeps empty storage",async()=>{
+ const b={x:20,z:20,w:1,d:1,n:4 as const};
+ const records=Array.from({length:16},(_,y)=>({x:20,z:20,y,dimension:2,data:Buffer.from([9,0,y]).toString("base64")}));
+ const response={source:"bedrock-generated-blocks",version:ENGINE_VERSION,records};
+ assert.throws(()=>decodeNativeVolume(response,b),/outside/);
+ const cols=decodeNativeVolume(response,b,2);assert.equal(cols[0].records.length,16);
+ const dim={...base,id:2,columns:cols,bounds:{minX:320,maxX:335,minZ:320,maxZ:335,minY:0,maxY:255}};
+ const section={...dim.bounds,maxY:15};const structure=await selectWorldStructure(dim,section);
+ assert.equal(structure.blocks.length,4096);assert.ok(structure.blocks.every(b=>b.name==="minecraft:air"));
+});

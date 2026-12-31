@@ -33,3 +33,11 @@ test("unreadable data and valid saved air are distinct and never receive fabrica
  const empty=await loadColumnOverview(column(slab("minecraft:air",0)));
  assert.equal(empty.unreadable,false);assert(empty.colors.every(v=>v===0));
 });
+test("missing surface can be distinguished from fully saved empty volume",async()=>{
+ const partial=column(slab("minecraft:air",0));
+ const full=column(...Array.from({length:24},(_,i)=>slab("minecraft:air",19-i)));
+ await loadColumnSurface(partial);await loadColumnSurface(full);
+ assert.equal(partial.completeSurfaceVolume,false);assert.equal(full.completeSurfaceVolume,true);
+ assert.equal(cachedOverview(partial)?.completeSurfaceVolume,false);
+ assert.equal(cachedOverview(full)?.completeSurfaceVolume,true);
+});

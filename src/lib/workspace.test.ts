@@ -310,5 +310,5 @@ test("valid empty Bedrock database with a world seed opens at spawn without inve
  src.set("000005.log",cat(src.get("000005.log")!,logRecord(cat(le64(100),le32(1),bytes(0),field(terrain)))));
  const files=asWorld(src);const nbt=new NbtWriter().root({LevelName:tag(8,"New world"),RandomSeed:tag(4,BigInt(12345)),Generator:tag(3,1),SpawnX:tag(3,10),SpawnY:tag(3,65),SpawnZ:tag(3,-5)});
  const dat=cat(le32(10),le32(nbt.length),nbt);files.metadata={level:{size:dat.length,read:async()=>dat}};
- const world=await readWorld(files,undefined,true,undefined,true);assert.equal(world.metadata?.seed,"12345");assert.equal(world.dimensions[0].columns.length,0);assert.equal(world.dimensions[0].bounds.minZ,-16);
+ const world=await readWorld(files,undefined,true,undefined,true);assert.equal(world.metadata?.seed,"12345");assert.equal(world.dimensions[0].columns.length,0);assert.equal(world.dimensions[0].bounds.minZ,-16);assert.deepEqual(world.dimensions.map(d=>d.id),[0,2]);assert.equal(world.dimensions[1].columns.length,0);assert.equal(world.dimensions[1].bounds.minY,0);
 });
