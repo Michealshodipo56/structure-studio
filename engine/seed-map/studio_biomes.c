@@ -12,6 +12,8 @@ static SurfaceNoise end_surface;
 static float end_heights[MAX_CELLS];
 static int active_dimension;
 extern float getEndHeightNoise(const EndNoise*, int, int, int);
+extern void sampleNoiseColumnEnd(double[], const SurfaceNoise*, const EndNoise*, int, int, int, int);
+extern int getSurfaceHeight(const double[],const double[],const double[],const double[],int,int,int,double,double);
 static int active_version;
 static int16_t heights[MAX_CELLS];
 static uint8_t biomes[MAX_CELLS];
@@ -53,6 +55,19 @@ int studio_sample(int x4, int z4, int w, int h, int step4) {
             for(int i=0;i<w*h;i++){
                 heights[i]=(int16_t)end_heights[i];
                 biomes[i]=heights[i]>0?9:255;
+            }
+        } else if(step4<=32) {
+            // Sparse regional samples use the same density columns as the
+            // fine map, not a coarse biome-height threshold. Centers are
+            // grid-aligned because the frame origin and stride are powers of 2.
+            for(int z=0;z<h;z++)for(int x=0;x<w;x++){
+                int bx=(x4+x*step4)*4+step4*2,bz=(z4+z*step4)*4+step4*2;
+                int cx=bx>>3,cz=bz>>3;
+                double col[17];
+                sampleNoiseColumnEnd(col,&end_surface,&end_noise,cx,cz,2,18);
+                int i=z*w+x;
+                int y=getSurfaceHeight(col,col,col,col,2,18,4,0,0);
+                heights[i]=(int16_t)y;biomes[i]=y>0?9:255;
             }
         } else {
             for(int z=0;z<h;z++)for(int x=0;x<w;x++){
