@@ -45,7 +45,7 @@ test("End navigation focuses a central island and surrounding region on phone an
   const center=endIslandView(size),outer=endIslandView(size,true);
   assert.equal(center.x,0);assert.equal(center.z,0);assert.ok(center.scale>outer.scale);
   assert.ok(Math.min(size.w,size.h)/center.scale>=420);
-  assert.ok(Math.min(size.w,size.h)/outer.scale>=3799);
+  assert.ok(Math.min(size.w,size.h)/outer.scale>=5999);
   assert.ok(planSeedOverview(center,size,2).length>0);assert.ok(planSeedOverview(outer,size,2).length>0);
  }
 });
