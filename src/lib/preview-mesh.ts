@@ -1,9 +1,9 @@
-import {isFullShape,type PreviewGrid,type PreviewMaterial,type Vec3} from "./preview-grid";
+import {isFullShape,previewBlockAt,tileCoords,PREVIEW_TILE,type PreviewGrid,type PreviewMaterial,type Vec3} from "./preview-grid";
 
-export type PreviewMeshPart={position:Float32Array;normal:Float32Array;color:Float32Array;uv:Float32Array;index:Uint32Array;transparent:boolean};
+export type PreviewMeshPart={position:Float32Array;normal:Float32Array;color:Float32Array;uv:Float32Array;index:Uint32Array;transparent:boolean;origin?:Vec3};
 export type PreviewMesh={parts:PreviewMeshPart[];faces:number;step:number;size:Vec3};
-const MAX_FACES=300_000,MAX_MESH_PARTS=768;
-export class PreviewBudgetError extends Error{constructor(){super("Preview geometry exceeds the mesh budget");}}
+const MAX_FACES=650_000,MAX_MESH_PARTS=16_384;
+export class PreviewBudgetError extends Error{constructor(){super("Exact 3D geometry exceeds the rendering budget. Narrow the bounds or inspect an exact export part. No blocks were simplified.");}}
 const linear=(n:number)=>{n/=255;return n<=.04045?n/12.92:((n+.055)/1.055)**2.4;};
 function tint(p:PreviewMaterial,axis:number,sign:number){
  const shade=axis===1?(sign>0?1:.62):axis===0?.82:.91;
@@ -30,18 +30,32 @@ class Builder{
  }
 }
 /** Greedy exposed-face meshing in bounded tiles. Shared faces are culled even
- * across tile boundaries; tiled output remains frustum-cullable in the renderer. */
+ * across tile boundaries; tiled output remains frustum-cullable in the renderer.
+ * Tile-local coordinates also preserve vertices without wide-area precision loss. */
 export async function buildPreviewMesh(grid:PreviewGrid,signal?:AbortSignal,onProgress?:(done:number,total:number)=>void,maxFaces=MAX_FACES):Promise<PreviewMesh>{
- const TILE=grid.step>1?32:16;
- const {cells,size,step,values,palette}=grid,full=palette.map(p=>isFullShape(p.shape)),parts:PreviewMeshPart[]=[];
- const idAt=(x:number,y:number,z:number)=>x<0||y<0||z<0||x>=cells[0]||y>=cells[1]||z>=cells[2]?0:values[(x*cells[1]+y)*cells[2]+z];
- const coord=(p:number[])=>p.map((n,i)=>Math.min(size[i],n*step)-size[i]/2);
+ const TILE=PREVIEW_TILE;
+ const {cells,size,step,palette}=grid,full=palette.map(p=>isFullShape(p.shape)),parts:PreviewMeshPart[]=[];
  const hides=(current:number,other:number)=>other!==0&&full[other]&&(!palette[other].transparent||(palette[current].transparent&&palette[current].name===palette[other].name));
- const tileCount=cells.map(n=>Math.ceil(n/TILE)).reduce((a,b)=>a*b,1);
+ // Iterate only occupied tiles for large selections, not the empty volume
+ // between buildings. Neighbor lookups still see across every tile boundary.
+ const work:{low:number[];extra:boolean}[]=[];
+ if(grid.tiles){for(const key of grid.tiles.keys())work.push({low:tileCoords(cells,key).map(n=>n*TILE),extra:false});}
+ else for(let x=0;x<cells[0];x+=TILE)for(let y=0;y<cells[1];y+=TILE)for(let z=0;z<cells[2];z+=TILE)work.push({low:[x,y,z],extra:false});
+ if(grid.secondary)for(const key of grid.secondary.keys())work.push({low:tileCoords(cells,key).map(n=>n*TILE),extra:true});
+ const tileCount=work.length;
  let faces=0,done=0,last=performance.now();
- for(let tx=0;tx<cells[0];tx+=TILE)for(let ty=0;ty<cells[1];ty+=TILE)for(let tz=0;tz<cells[2];tz+=TILE){
+ for(const {low,extra} of work){
+  const idAt=(x:number,y:number,z:number)=>{
+   const primary=previewBlockAt(grid,x,y,z);
+   if(!extra)return primary;
+   if(primary&&full[primary])return 0; // The retained second layer is inside a solid block.
+   return previewBlockAt(grid,x,y,z,true);
+  };
   signal?.throwIfAborted();
-  const low=[tx,ty,tz],high=[Math.min(cells[0],tx+TILE),Math.min(cells[1],ty+TILE),Math.min(cells[2],tz+TILE)];
+  const high=low.map((n,i)=>Math.min(cells[i],n+TILE));
+  const center=low.map((n,i)=>(n+high[i])/2);
+  const origin=center.map((n,i)=>n-size[i]/2) as [number,number,number];
+  const coord=(p:number[])=>p.map((n,i)=>n-center[i]);
   const builders=[new Builder(false),new Builder(true)];
   const face=(id:number,axis:number,sign:number,a:number[],b:number[])=>{
    if(++faces>maxFaces)throw new PreviewBudgetError();
@@ -82,7 +96,7 @@ export async function buildPreviewMesh(grid:PreviewGrid,signal?:AbortSignal,onPr
     face(id,axis,sign,a,b);
    }
   }
-  for(const b of builders){const part=b.done();if(part)parts.push(part);}
+  for(const b of builders){const part=b.done();if(part)parts.push({...part,origin});}
   if(parts.length>MAX_MESH_PARTS)throw new PreviewBudgetError();
   done++;if(performance.now()-last>12||done%16===0){onProgress?.(done,tileCount);await new Promise<void>(resolve=>setTimeout(resolve,0));last=performance.now();}
  }

@@ -1,5 +1,5 @@
-// A bounded, local preview representation. Unlike native export, the grid may
-// coarsen cells to fit memory. Every occupied overview cell comes from saved data.
+// Exact, local block representation. Large regions use sparse 16³ tiles instead
+// of replacing multiple blocks with a single representative voxel.
 import {loadTerrain,type TerrainSubchunk} from "./leveldb";
 import {selectionProblem} from "./map-selection";
 import {MAX_SELECTION,unpackSubchunk,type Bounds,type WorldDimension,type Column as ColumnLike} from "./world";
@@ -11,9 +11,17 @@ export type ShapeBox=readonly [number,number,number,number,number,number];
 export type PreviewMaterial={name:string;states:BlockState;color:number;transparent:boolean;shape:readonly ShapeBox[]};
 export type PreviewGrid={
  size:Vec3; cells:Vec3; step:number; values:Uint32Array; palette:PreviewMaterial[];
+ tiles?:Map<number,Uint32Array>; secondary?:Map<number,Uint32Array>; occupied:number;
  savedPositions:number; unreadable:number; processed:number; total:number;
 };
 const MAX_CELLS=524_288;
+export const PREVIEW_TILE=16;
+const MAX_TILES=8192;
+export class PreviewStorageError extends Error{constructor(){super("Exact preview exceeds this device’s block storage budget. Narrow the selection or inspect an exact export part; no blocks were simplified.");}}
+export function tileKey(cells:Vec3,x:number,y:number,z:number){return (x*Math.ceil(cells[1]/PREVIEW_TILE)+y)*Math.ceil(cells[2]/PREVIEW_TILE)+z;}
+export function tileCoords(cells:Vec3,key:number):[number,number,number]{const nz=Math.ceil(cells[2]/PREVIEW_TILE),ny=Math.ceil(cells[1]/PREVIEW_TILE);return [Math.floor(key/(ny*nz)),Math.floor(key/nz)%ny,key%nz];}
+export function tileOffset(x:number,y:number,z:number){return ((x&15)*16+(y&15))*16+(z&15);}
+export function previewBlockAt(g:PreviewGrid,x:number,y:number,z:number,secondary=false):number{if(x<0||y<0||z<0||x>=g.cells[0]||y>=g.cells[1]||z>=g.cells[2])return 0;const tiles=secondary?g.secondary:g.tiles;if(tiles)return tiles.get(tileKey(g.cells,x>>4,y>>4,z>>4))?.[tileOffset(x,y,z)]??0;return secondary?0:g.values[(x*g.cells[1]+y)*g.cells[2]+z];}
 const FULL:ShapeBox=[0,0,0,1,1,1];
 const truthy=(v:BlockState[string]|undefined)=>v===true||v===1||v==="1"||v==="true";
 function state(s:BlockState,key:string){return s[key]??s["minecraft:"+key];}
@@ -27,6 +35,7 @@ export function blockShape(name:string,states:BlockState):readonly ShapeBox[]{
   const rise:ShapeBox=direction===1?[0,y0,0,.5,y1,1]:direction===2?[0,y0,.5,1,y1,1]:direction===3?[0,y0,0,1,y1,.5]:[.5,y0,0,1,y1,1];
   return [top?[0,.5,0,1,1,1]:[0,0,0,1,.5,1],rise];
  }
+ if(/(?:^|_)chest$/.test(n)&&!n.includes("ender"))return [[1/16,0,1/16,15/16,14/16,15/16]];
  if(/carpet$/.test(n))return [[0,0,0,1,1/16,1]];
  if(n==="snow_layer")return [[0,0,0,1,Math.min(1,(Number(state(states,"height")??0)+1)/8),1]];
  if(/(?:^|_)fence$/.test(n)&&!n.includes("gate"))return [[.375,0,.375,.625,1,.625],[0,.35,.4375,1,.5,.5625],[0,.7,.4375,1,.85,.5625],[.4375,.35,0,.5625,.5,1],[.4375,.7,0,.5625,.85,1]];
@@ -36,37 +45,36 @@ export function blockShape(name:string,states:BlockState):readonly ShapeBox[]{
  return [FULL];
 }
 export function isFullShape(shape:readonly ShapeBox[]){return shape.length===1&&shape[0].every((v,i)=>v===FULL[i]);}
-export function previewMaterial(name:string,states:BlockState,coarse=false):PreviewMaterial{
- return {name,states,color:blockColor(name),transparent:/glass|water|ice|leaves/.test(name),shape:coarse?[FULL]:blockShape(name,states)};
+export function previewMaterial(name:string,states:BlockState):PreviewMaterial{
+ return {name,states,color:blockColor(name),transparent:/glass|water|ice/.test(name),shape:blockShape(name,states)};
 }
 function sizeOf(box:Bounds):Vec3{return [box.maxX-box.minX+1,box.maxY-box.minY+1,box.maxZ-box.minZ+1];}
-export function previewStep(size:Vec3,minStep=1,maxCells=MAX_CELLS):number{
- let step=Math.max(1,Math.floor(minStep));
- while(Math.ceil(size[0]/step)*Math.ceil(size[1]/step)*Math.ceil(size[2]/step)>maxCells)step*=2;
- return step;
-}
-function gridFor(size:Vec3,minStep=1){
+/** Identical resolution for all sizes and graphics modes. */
+export function previewStep(_size:Vec3,_minStep=1,_maxCells=MAX_CELLS):number{return 1;}
+function gridFor(size:Vec3,_minStep=1){
  if(size.some(n=>!Number.isSafeInteger(n)||n<=0))throw new Error("Invalid preview dimensions");
- const step=previewStep(size,minStep),cells=size.map(n=>Math.ceil(n/step)) as [number,number,number];
- const values=new Uint32Array(cells[0]*cells[1]*cells[2]);
- const palette:PreviewMaterial[]=[previewMaterial("minecraft:air",{},step>1)],ids=new Map<string,number>();
- const heights=step>1?new Float64Array(values.length).fill(-Infinity):null;
+ const cells=size,step=1,volume=size[0]*size[1]*size[2];
+ const values=new Uint32Array(volume<=MAX_CELLS?volume:0),tiles=volume>MAX_CELLS?new Map<number,Uint32Array>():undefined,secondary=new Map<number,Uint32Array>();
+ const palette:PreviewMaterial[]=[previewMaterial("minecraft:air",{})],ids=new Map<string,number>();
+ let occupied=0;
  function material(name:string,states:BlockState){
   if(isAir(name))return 0;
-  const key=step>1?name:name+"|"+JSON.stringify(Object.entries(states).sort(([a],[b])=>a.localeCompare(b)));
-  let index=ids.get(key);if(index===undefined){index=palette.length;ids.set(key,index);palette.push(previewMaterial(name,step>1?{}:states,step>1));}
+  const key=name+"|"+JSON.stringify(Object.entries(states).sort(([a],[b])=>a.localeCompare(b)));
+  let index=ids.get(key);if(index===undefined){index=palette.length;ids.set(key,index);palette.push(previewMaterial(name,states));}
   return index;
  }
- function index(x:number,y:number,z:number){return (x*cells[1]+y)*cells[2]+z;}
- function put(x:number,y:number,z:number,id:number){
+ function get(x:number,y:number,z:number){return tiles?tiles.get(tileKey(cells,x>>4,y>>4,z>>4))?.[tileOffset(x,y,z)]??0:values[(x*cells[1]+y)*cells[2]+z];}
+ function put(x:number,y:number,z:number,id:number,extra=false){
   if(!id)return;
-  const i=index(Math.floor(x/step),Math.floor(y/step),Math.floor(z/step));
-  if(!heights){values[i]=id;return;}
-  // Retain actual uppermost occupied block as the coarse cell's visible color.
-  // Never choose a material from unsaved or air cells.
-  if(y>heights[i]||(!values[i])){heights[i]=y;values[i]=id;}
+  const target=extra?secondary:tiles;
+  if(target){
+   const key=tileKey(cells,x>>4,y>>4,z>>4);let tile=target.get(key);
+   if(!tile){if((tiles?.size??0)+secondary.size>=MAX_TILES)throw new PreviewStorageError();tile=new Uint32Array(4096);target.set(key,tile);}
+   const i=tileOffset(x,y,z);if(!tile[i])occupied++;tile[i]=id;
+  }else{const i=(x*cells[1]+y)*cells[2]+z;if(!values[i])occupied++;values[i]=id;}
  }
- return {step,cells,values,palette,material,put,index};
+ function result(){return {size,cells,step,values,tiles,secondary, palette,occupied};}
+ return {get,material,put,result};
 }
 const yieldBrowser=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
 /** The number of covered records includes saved air, not just occupied voxels. */
@@ -89,45 +97,36 @@ export async function readPreviewGrid(dim:WorldDimension,box:Bounds,signal?:Abor
    const layers=unpackSubchunk(await loadTerrain(r));
    savedPositions+=(hiX-loX+1)*(hiY-loY+1)*(hiZ-loZ+1);
    const palettes=layers.map(l=>l.palette.map(p=>g.material(p.name,p.states)));
-   // Uniform slabs are the common case underground. At coarse scale, fill only
-   // each intersecting overview cell, not every block in the 16³ slab.
-   const uniform=layers.every(l=>l.palette.length===1);
-   if(uniform&&g.step>1){
-    const id=palettes[0]?.[0]||palettes[1]?.[0]||0;
-    if(id)for(let x=Math.floor((ox+loX)/g.step);x<=Math.floor((ox+hiX)/g.step);x++)
-      for(let y=Math.floor((oy+loY)/g.step);y<=Math.floor((oy+hiY)/g.step);y++)
-        for(let z=Math.floor((oz+loZ)/g.step);z<=Math.floor((oz+hiZ)/g.step);z++)
-          g.put(Math.max(ox+loX,x*g.step),Math.min(oy+hiY,(y+1)*g.step-1),Math.max(oz+loZ,z*g.step),id);
-   }else for(let x=loX;x<=hiX;x++)for(let z=loZ;z<=hiZ;z++)for(let y=loY;y<=hiY;y++){
-    const i=(x*16+z)*16+y,id=(layers[0]&&palettes[0][layers[0].indices[i]])||(layers[1]&&palettes[1][layers[1].indices[i]])||0;
-    if(id)g.put(ox+x,oy+y,oz+z,id);
+   for(let x=loX;x<=hiX;x++)for(let z=loZ;z<=hiZ;z++)for(let y=loY;y<=hiY;y++){
+    const i=(x*16+z)*16+y,primary=(layers[0]&&palettes[0][layers[0].indices[i]])||0,secondary=(layers[1]&&palettes[1][layers[1].indices[i]])||0;
+    if(primary||secondary)g.put(ox+x,oy+y,oz+z,primary||secondary);
+    if(primary&&secondary)g.put(ox+x,oy+y,oz+z,secondary,true);
    }
-  }catch(e){signal?.throwIfAborted();unreadable++;}
+  }catch(e){signal?.throwIfAborted();if(e instanceof PreviewStorageError)throw e;unreadable++;}
   processed++;
   // Publish one bounded snapshot early, then continue reading the remaining
   // records. This lets a long checkout show real but explicitly incomplete
   // terrain instead of freezing behind a blank canvas.
-  if(onPartial&&!published&&records.length>128&&processed>=64&&savedPositions>0){published=true;onPartial({size,cells:g.cells,step:g.step,values:g.values.slice(),palette:[...g.palette],savedPositions,unreadable,processed,total:records.length});}
+  if(onPartial&&!published&&records.length>128&&processed>=64&&savedPositions>0){const grid=g.result();if(!grid.tiles&&!grid.secondary.size){published=true;onPartial({...grid,values:grid.values.slice(),palette:[...grid.palette],savedPositions,unreadable,processed,total:records.length});}}
   if(performance.now()-last>12||processed%64===0){progress?.(processed,records.length);await yieldBrowser();last=performance.now();}
  }
  signal?.throwIfAborted();progress?.(records.length,records.length);
  if(!savedPositions)throw new Error("The selected terrain is unreadable.");
- return {size,cells:g.cells,step:g.step,values:g.values,palette:g.palette,savedPositions,unreadable,processed,total:records.length};
+ return {...g.result(),savedPositions,unreadable,processed,total:records.length};
 }
 export async function structurePreviewGrid(structure:Structure,low:number,high:number,signal?:AbortSignal,minStep=1):Promise<PreviewGrid>{
  const size:Vec3=[structure.size[0],high-low+1,structure.size[2]],g=gridFor(size,minStep);
  let last=performance.now(),processed=0,savedPositions=0;
- // Prefer the primary material; only show a secondary layer in a saved air cell.
+ // Retain both non-air layers, including water in waterlogged partial blocks.
  for(const layer of [0,1])for(const b of structure.blocks){
   if(b.layer!==layer||b.y<low||b.y>high)continue;
   if(layer===0)savedPositions++;if(isAir(b.name))continue;
-  const x=b.x,y=b.y-low,z=b.z,i=g.index(Math.floor(x/g.step),Math.floor(y/g.step),Math.floor(z/g.step));
-  if(layer===1&&g.values[i])continue;
-  g.put(x,y,z,g.material(b.name,b.states));
+  const x=b.x,y=b.y-low,z=b.z;
+  g.put(x,y,z,g.material(b.name,b.states),layer===1&&!!g.get(x,y,z));
   if(++processed%4096===0&&performance.now()-last>10){signal?.throwIfAborted();await yieldBrowser();last=performance.now();}
  }
  signal?.throwIfAborted();
- return {size,cells:g.cells,step:g.step,values:g.values,palette:g.palette,savedPositions,unreadable:0,processed,total:structure.blocks.length};
+ return {...g.result(),savedPositions,unreadable:0,processed,total:structure.blocks.length};
 }
 /** Native exports use exact saved positions, independent of preview resolution.
  * Build an export plan from saved slabs; no arbitrary count cutoff. */
