@@ -92,7 +92,17 @@ export function releaseColumnSurface(column:Column){
   Object.assign(column,{heights:new Int16Array(0),colors:new Uint32Array(0),names:undefined,topMin:Infinity,topMax:-Infinity,surfaceState:"pending"});
 }
 export async function readWorld(files: LocalWorldFiles, progress?: (message:string)=>void,lazy=false,signal?:AbortSignal,progressive=false): Promise<World> {
-  const {subchunks:records,blockEntities,evidence}=await readTerrainDb(files,progress,lazy,signal), groups = new Map<number,Map<string,TerrainSubchunk[]>>();
+  const info=await readWorldMetadata(files);signal?.throwIfAborted();
+  let terrain:Awaited<ReturnType<typeof readTerrainDb>>;
+  try{terrain=await readTerrainDb(files,progress,lazy,signal);}catch(error){
+    const metadata=info.metadata;
+    if(error instanceof Error&&error.message==="No saved Bedrock terrain subchunks found in this world."&&metadata?.seed&&metadata.generator==="infinite"){
+      const x=Math.floor((metadata.spawn?.[0]??0)/16)*16,z=Math.floor((metadata.spawn?.[2]??0)/16)*16;
+      return {dimensions:[{id:0,columns:[],bounds:{minX:x,maxX:x+15,minZ:z,maxZ:z+15,minY:-64,maxY:319},rejected:0,blockEntities:[],evidence:[]}],warnings:["No stored terrain yet. The local seed map can still explore this world."],metadata};
+    }
+    throw error;
+  }
+  const {subchunks:records,blockEntities,evidence}=terrain, groups = new Map<number,Map<string,TerrainSubchunk[]>>();
   let columnCount=0;
   for (const record of records) {
     let columns = groups.get(record.dimension);
@@ -130,7 +140,7 @@ export async function readWorld(files: LocalWorldFiles, progress?: (message:stri
   signal?.throwIfAborted();
   if(lazy){clearTerrainCache(records);warnings.push("Terrain is read locally on demand. Dark areas have no stored terrain records; Bedrock may omit untouched chunks even after visiting. Missing terrain can be previewed separately from the world seed when supported. Keep the original save unchanged while working.");}
   if(!dimensions.length)throw new Error("Terrain was found, but it uses unsupported subchunk encodings or is corrupt.");
-  const info=await readWorldMetadata(files);signal?.throwIfAborted();if(info.warning)warnings.push(info.warning);
+  if(info.warning)warnings.push(info.warning);
   return {dimensions:dimensions.sort((a,b)=>a.id-b.id),warnings,metadata:info.metadata};
 }
 /** Bounds are inclusive in world coordinates; absent data is never silently turned into air. */
